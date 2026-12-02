@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: haxball-dreamteam-bot
+    env: node
+    region: oregon
+    plan: free
+    # @napi-rs/canvas não requer compilação manual de libcairo/pango.
+    buildCommand: npm ci --include=dev
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production

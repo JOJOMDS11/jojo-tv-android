@@ -1,0 +1,21 @@
+# Render Build Configuration
+# Este arquivo instrui o Render sobre como fazer o build do projeto
+
+# Build Command
+BUILD_COMMAND="npm install && npm rebuild canvas --build-from-source"
+
+# Start Command
+START_COMMAND="node src/bot.js"
+
+# Nixpacks Configuration (Render usa Nixpacks para builds)
+[phases.setup]
+nixPkgs = ["...", "cairo", "pango", "libjpeg", "giflib", "librsvg", "pkg-config"]
+
+[phases.install]
+cmds = ["npm install"]
+
+[phases.build]
+cmds = ["npm rebuild canvas --build-from-source"]
+
+[start]
+cmd = "node src/bot.js"
