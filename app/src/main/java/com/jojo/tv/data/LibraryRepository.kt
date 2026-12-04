@@ -81,6 +81,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             show = show,
             isPpv = show.trim().lowercase() in PPV_SHOWS,
             brand = brand.trim(),
+            fightCard = parseFightCard(row),
         )
     }
 
@@ -142,26 +143,45 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         row, "event_ends_at", "ends_at", "end_at", "event_end_at", "scheduled_end_at"
     )
 
+    private fun cleanString(row: JSONObject, key: String): String =
+        row.optString(key).trim().takeIf { it != "null" }.orEmpty()
+
+    /** Aceita "A vs B", ["A", "B"] e [["A", "B"], ["C"]] (equipes). */
+    private fun participantsText(value: Any?, nested: Boolean = false): String = when (value) {
+        is String -> value.trim()
+        is JSONObject -> cleanString(value, "name").ifBlank { cleanString(value, "wrestler") }
+        is org.json.JSONArray -> buildList {
+            for (i in 0 until value.length()) participantsText(value.opt(i), nested = true).takeIf(String::isNotBlank)?.let(::add)
+        }.joinToString(if (nested) " & " else " vs ")
+        else -> ""
+    }
+
     private fun parseFightCard(row: JSONObject): List<FightCardMatch> {
-        val cards = row.optJSONArray("fight_card") ?: row.optJSONArray("card") ?: row.optJSONArray("matches")
+        val cards = listOf("fight_card", "card", "matches", "fights", "match_card")
+            .firstNotNullOfOrNull { key -> row.optJSONArray(key)?.takeIf { it.length() > 0 } }
             ?: return emptyList()
         return buildList {
             for (index in 0 until cards.length()) {
-                val item = cards.optJSONObject(index) ?: continue
-                val participants = item.optString("participants")
-                    .ifBlank { item.optString("match") }
+                val raw = cards.opt(index)
+                if (raw is String) {
+                    if (raw.isNotBlank()) add(FightCardMatch(title = raw.trim()))
+                    continue
+                }
+                val item = raw as? JSONObject ?: continue
+                val participants = participantsText(item.opt("participants"))
+                    .ifBlank { cleanString(item, "match") }
                     .ifBlank {
                         listOf(
-                            item.optString("wrestler_1").ifBlank { item.optString("participant_1") }.ifBlank { item.optString("challenger") },
-                            item.optString("wrestler_2").ifBlank { item.optString("participant_2") }.ifBlank { item.optString("opponent") },
+                            cleanString(item, "wrestler_1").ifBlank { cleanString(item, "participant_1") }.ifBlank { cleanString(item, "challenger") },
+                            cleanString(item, "wrestler_2").ifBlank { cleanString(item, "participant_2") }.ifBlank { cleanString(item, "opponent") },
                         ).filter(String::isNotBlank).joinToString(" vs ")
                     }
-                val title = item.optString("title").ifBlank { participants }
+                val title = cleanString(item, "title").ifBlank { participants }
                 if (title.isBlank()) continue
                 add(FightCardMatch(
                     title = title,
                     participants = participants,
-                    stipulation = item.optString("stipulation").ifBlank { item.optString("type") },
+                    stipulation = cleanString(item, "stipulation").ifBlank { cleanString(item, "type") },
                 ))
             }
         }

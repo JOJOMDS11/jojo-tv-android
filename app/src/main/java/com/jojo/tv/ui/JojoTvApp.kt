@@ -28,6 +28,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +77,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.jojo.tv.data.AppUpdate
 import com.jojo.tv.data.AppUpdater
+import com.jojo.tv.data.FightCardMatch
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
 import com.jojo.tv.data.LibraryRepository
@@ -69,6 +88,7 @@ import com.jojo.tv.data.PlaybackGrant
 import com.jojo.tv.data.PpvProduct
 import com.jojo.tv.data.TokenVault
 import com.jojo.tv.data.isLiveAt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
@@ -86,6 +106,8 @@ private val Cyan = Color(0xFF26D8E8)
 private val Muted = Color(0xFFB8B2C8)
 private val White = Color(0xFFF8F5FF)
 private val Gold = Color(0xFFE9C349)
+
+private val CatalogCompanies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
 
 private enum class Destination { HOME, NEWS, LIBRARY, STORE, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
@@ -126,6 +148,12 @@ fun JojoTvApp() {
     var selectedCardProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var accountMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
+    var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var playbackBusy by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var fullCatalog by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
+    var fullCatalogLoading by remember { mutableStateOf(false) }
+    var fullCatalogDone by remember { mutableStateOf(false) }
     var favoriteCompanies by remember {
         mutableStateOf(
             tvPreferences.getString("favorite_companies", "WWE,AEW,NJPW,STARDOM")
@@ -234,6 +262,51 @@ fun JojoTvApp() {
         }
     }
 
+    // Sair desta TV nunca pode depender do servidor: token expirado (401), rota ausente (404/405)
+    // ou falta de internet antes deixavam a TV presa na conta. Limpa local primeiro e revoga em segundo plano.
+    fun disconnectThisTv() {
+        val token = deviceToken
+        closeCurrentPlayback()
+        vault.clear()
+        deviceToken = null
+        ownedProducts.clear()
+        selectedProduct = null
+        selectedCardProduct = null
+        selectedEvent = null
+        selectedCardEvent = null
+        checkoutUrl = ""
+        busyMessage = ""
+        disconnectConfirm = false
+        pairing = null
+        destination = Destination.PAIR
+        accountMessage = "Esta TV foi desvinculada."
+        if (!token.isNullOrBlank()) {
+            scope.launch { runCatching { repository.revokeDevice(token) } }
+        }
+        startPairing()
+    }
+
+    // Busca em "TODAS": o índice inicial só tem uma prévia, então carrega (uma vez) o catálogo de cada companhia.
+    val wantsGlobalSearch = destination == Destination.LIBRARY && selectedCompany == "TODAS" && searchQuery.trim().length >= 2
+    LaunchedEffect(wantsGlobalSearch) {
+        if (!wantsGlobalSearch || fullCatalogDone) return@LaunchedEffect
+        fullCatalogLoading = true
+        try {
+            val collected = mutableListOf<LibraryEvent>()
+            for (code in CatalogCompanies) {
+                try {
+                    collected += repository.loadCompany(code)
+                    fullCatalog = collected.toList()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { /* uma companhia fora do ar não impede a busca nas outras */ }
+            }
+            fullCatalogDone = true
+        } finally {
+            fullCatalogLoading = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000)
@@ -335,8 +408,9 @@ fun JojoTvApp() {
         }
     }
 
-    BackHandler(enabled = selectedEvent != null || selectedProduct != null || selectedCardProduct != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
-        if (selectedCardProduct != null) selectedCardProduct = null
+    BackHandler(enabled = selectedEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
+        if (selectedCardEvent != null) selectedCardEvent = null
+        else if (selectedCardProduct != null) selectedCardProduct = null
         else if (disconnectConfirm) disconnectConfirm = false
         else {
             showStoreQr = false
@@ -409,6 +483,10 @@ fun JojoTvApp() {
                     onYear = { selectedYear = it },
                     onBrand = { selectedBrand = it },
                     onTogglePpv = { onlyPpv = !onlyPpv },
+                    searchQuery = searchQuery,
+                    onSearch = { searchQuery = it },
+                    searchPool = fullCatalog,
+                    searchLoading = fullCatalogLoading,
                     onOpen = { selectedEvent = it },
                     onSurprise = { pool -> surprise(pool) },
                 )
@@ -431,7 +509,8 @@ fun JojoTvApp() {
                         if (token.isNullOrBlank()) {
                             destination = Destination.PAIR
                             if (pairing == null) startPairing()
-                        } else {
+                        } else if (!playbackBusy) {
+                            playbackBusy = true
                             scope.launch {
                                 busyMessage = "Validando seu acesso no JOJO WATCH…"
                                 try {
@@ -440,6 +519,8 @@ fun JojoTvApp() {
                                     busyMessage = ""
                                 } catch (error: Exception) {
                                     busyMessage = error.message ?: "O JOJO WATCH não conseguiu liberar este conteúdo."
+                                } finally {
+                                    playbackBusy = false
                                 }
                             }
                         }
@@ -474,6 +555,7 @@ fun JojoTvApp() {
                 hasExternalSources = event.hasExternalSources,
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
+                onViewCard = { selectedCardEvent = event },
                 onPlay = { playEvent(event) },
             )
         }
@@ -517,7 +599,8 @@ fun JojoTvApp() {
                     val token = deviceToken
                     if (token.isNullOrBlank()) {
                         busyMessage = "Conecte esta TV à conta que realizou a compra."
-                    } else {
+                    } else if (!playbackBusy) {
+                        playbackBusy = true
                         scope.launch {
                             busyMessage = "Validando sua compra no JOJO WATCH…"
                             try {
@@ -528,6 +611,8 @@ fun JojoTvApp() {
                                 busyMessage = ""
                             } catch (error: Exception) {
                                 busyMessage = error.message ?: "O JOJO WATCH não conseguiu liberar este conteúdo."
+                            } finally {
+                                playbackBusy = false
                             }
                         }
                     }
@@ -554,7 +639,33 @@ fun JojoTvApp() {
             )
         }
         selectedCardProduct?.let { product ->
-            FightCardDialog(product = product, onDismiss = { selectedCardProduct = null })
+            val schedule = formatEventSchedule(product.eventDate, product.eventTime, System.currentTimeMillis())
+            FightCardDialog(
+                title = product.title,
+                subtitle = "${product.company} · ${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}",
+                fightCard = product.fightCard,
+                emptyMessage = "O card ainda não foi enviado pela API da JOJOVendas para este PPV. Assim que o campo fight_card for publicado no catálogo, os combates aparecerão aqui.",
+                onDismiss = { selectedCardProduct = null },
+            )
+        }
+        selectedCardEvent?.let { event ->
+            // Prefere o card do próprio catálogo; se não houver, usa o do PPV correspondente na loja.
+            val matches = event.fightCard.ifEmpty {
+                ppvProducts.firstOrNull { candidate ->
+                    candidate.fightCard.isNotEmpty() && (
+                        (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) ||
+                            (candidate.company.equals(event.company, true) &&
+                                normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title))
+                        )
+                }?.fightCard.orEmpty()
+            }
+            FightCardDialog(
+                title = event.title,
+                subtitle = listOf(event.company, event.date).filter(String::isNotBlank).joinToString(" · "),
+                fightCard = matches,
+                emptyMessage = "O catálogo da JOJO Library ainda não trouxe o card deste show.",
+                onDismiss = { selectedCardEvent = null },
+            )
         }
         if (disconnectConfirm) {
             ModalScrim(onDismiss = { disconnectConfirm = false }) {
@@ -566,28 +677,7 @@ fun JojoTvApp() {
                     androidx.tv.material3.Text("Apenas esta televisão será desconectada. Suas compras e sua conta JOJO continuam intactas.", color = Muted, fontSize = 15.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         FocusAction("CANCELAR", onClick = { disconnectConfirm = false })
-                        FocusAction("DESVINCULAR TV", accent = true, onClick = {
-                            val token = deviceToken
-                            if (token.isNullOrBlank()) {
-                                disconnectConfirm = false
-                            } else scope.launch {
-                                accountMessage = "Revogando o acesso deste aparelho…"
-                                try {
-                                    repository.revokeDevice(token)
-                                    vault.clear()
-                                    deviceToken = null
-                                    ownedProducts.clear()
-                                    disconnectConfirm = false
-                                    pairing = null
-                                    destination = Destination.PAIR
-                                    accountMessage = "Esta TV foi desvinculada."
-                                    startPairing()
-                                } catch (error: Exception) {
-                                    accountMessage = error.message ?: "Não foi possível revogar esta TV no servidor."
-                                    disconnectConfirm = false
-                                }
-                            }
-                        })
+                        FocusAction("DESVINCULAR TV", accent = true, initialFocus = true, onClick = { disconnectThisTv() })
                     }
                 }
             }
@@ -656,6 +746,7 @@ private fun TopBar(
                 "WATCH",
                 selected = destination == Destination.WATCH,
                 compact = true,
+                live = livePpvCount > 0,
                 badgeText = if (livePpvCount > 0) "$livePpvCount AO VIVO" else null,
             ) { onNavigate(Destination.WATCH) }
         }
@@ -821,17 +912,36 @@ private fun LibraryScreen(
     onYear: (Int) -> Unit,
     onBrand: (String) -> Unit,
     onTogglePpv: () -> Unit,
+    searchQuery: String,
+    onSearch: (String) -> Unit,
+    searchPool: List<LibraryEvent>,
+    searchLoading: Boolean,
     onOpen: (LibraryEvent) -> Unit,
     onSurprise: (List<LibraryEvent>) -> Unit,
 ) {
     val companies = listOf("TODAS", "WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
-    val base = remember(selectedCompany, companyEvents, allEvents.size) {
-        if (selectedCompany == "TODAS") allEvents.toList() else companyEvents
+    val query = searchQuery.trim()
+    val searching = query.isNotEmpty()
+    val globalSearch = selectedCompany == "TODAS" && query.length >= 2
+    val base = remember(selectedCompany, companyEvents, allEvents.size, globalSearch, searchPool) {
+        when {
+            selectedCompany != "TODAS" -> companyEvents
+            globalSearch && searchPool.isNotEmpty() -> (allEvents + searchPool).distinctBy { "${it.company}|${it.id}" }
+            else -> allEvents.toList()
+        }
     }
-    val years = remember(base) { base.map { it.year }.filter { it > 0 }.distinct().sortedDescending() }
-    val brands = remember(base) { base.map { it.brand.ifBlank { it.show } }.filter(String::isNotBlank).distinct().sorted() }
-    val filtered = remember(base, onlyPpv, selectedYear, selectedBrand) {
-        base.filter {
+    // O índice de busca só é montado quando há texto e é reaproveitado a cada letra digitada.
+    val searchKeys = remember(base, searching) { if (searching) base.map(::searchKey) else emptyList() }
+    val searched = remember(base, searchKeys, query) {
+        if (!searching) base else {
+            val tokens = normalizeSearch(query).split(' ').filter(String::isNotBlank)
+            base.filterIndexed { index, _ -> tokens.all { token -> searchKeys[index].contains(token) } }
+        }
+    }
+    val years = remember(searched) { searched.map { it.year }.filter { it > 0 }.distinct().sortedDescending() }
+    val brands = remember(searched) { searched.map { it.brand.ifBlank { it.show } }.filter(String::isNotBlank).distinct().sorted() }
+    val filtered = remember(searched, onlyPpv, selectedYear, selectedBrand) {
+        searched.filter {
             (!onlyPpv || it.isPpv) && (selectedYear == 0 || it.year == selectedYear) &&
                 (selectedBrand == "TODAS" || it.brand.ifBlank { it.show } == selectedBrand)
         }
@@ -842,12 +952,26 @@ private fun LibraryScreen(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 androidx.tv.material3.Text("ACERVO", color = White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 androidx.tv.material3.Text(
-                    if (loading) "Carregando $selectedCompany…" else if (selectedCompany == "TODAS") "${filtered.size} eventos com vídeo compatível" else "${filtered.size} eventos no catálogo de $selectedCompany",
+                    when {
+                        loading -> "Carregando $selectedCompany…"
+                        searching -> "${filtered.size} resultado(s) para \"$query\"" + if (searchLoading) " · buscando em todas as companhias…" else ""
+                        selectedCompany == "TODAS" -> "${filtered.size} eventos com vídeo compatível"
+                        else -> "${filtered.size} eventos no catálogo de $selectedCompany"
+                    },
                     color = Muted, fontSize = 14.sp,
                 )
             }
             FocusAction(if (onlyPpv) "SOMENTE PPVs: LIGADO" else "SOMENTE PPVs: DESLIGADO", selected = onlyPpv, compact = true, onClick = onTogglePpv)
             FocusAction("SURPREENDA-ME", primary = true, compact = true) { onSurprise(filtered) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SearchField(
+                value = searchQuery,
+                onValueChange = onSearch,
+                placeholder = "Buscar show ou PPV · ex.: Royal Rumble",
+                modifier = Modifier.weight(1f),
+            )
+            if (searching) FocusAction("LIMPAR", compact = true) { onSearch("") }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(companies) { company -> FocusAction(company, selected = selectedCompany == company, compact = true) { onCompany(company) } }
@@ -878,6 +1002,9 @@ private fun LibraryScreen(
         }
         when {
             loading -> EmptyRail("Carregando o acervo completo de $selectedCompany… pode levar alguns segundos.")
+            filtered.isEmpty() && searching -> EmptyRail(
+                if (searchLoading) "Buscando \"$query\" em todas as companhias…" else "Nenhum resultado para \"$query\". Tente outro nome ou escolha uma companhia."
+            )
             filtered.isEmpty() -> EmptyRail("Nenhum evento para esse filtro. Tente outra brand, outro ano ou TODAS.")
             else -> LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
                 items(rows) { row ->
@@ -950,53 +1077,47 @@ private fun WatchScreen(
     onOpen: (PpvProduct) -> Unit,
     onPair: () -> Unit,
 ) {
-    val liveProducts = products.filter { it.watchEnabled && it.isLiveAt(nowMillis) }
-    val orderedProducts = products.sortedWith(
+    // A API pode devolver uma linha por compra; cada show aparece uma única vez.
+    val uniqueProducts = products
+        .groupBy { it.eventId.ifBlank { it.id } }
+        .values
+        .map { group -> group.firstOrNull { it.watchEnabled } ?: group.first() }
+    val liveProducts = uniqueProducts.filter { it.watchEnabled && it.isLiveAt(nowMillis) }
+    val orderedProducts = uniqueProducts.sortedWith(
         compareByDescending<PpvProduct> { it.watchEnabled && it.isLiveAt(nowMillis) }
             .thenBy { it.eventDate }
             .thenBy { it.title }
     )
-    Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                androidx.tv.material3.Text("JOJO WATCH", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text("Seus PPVs comprados · sincronização automática", color = Muted, fontSize = 15.sp)
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("JOJO WATCH", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("Seus PPVs comprados · sincronização automática", color = Muted, fontSize = 15.sp)
+                }
+                if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
             }
-            if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
         }
-        when {
-            !connected -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatusLine("Conecte a TV à conta que realizou a compra.")
-                FocusAction("CONECTAR PELO CELULAR", accent = true, onClick = onPair)
+        if (!connected) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusLine("Conecte a TV à conta que realizou a compra.")
+                    FocusAction("CONECTAR PELO CELULAR", accent = true, onClick = onPair)
+                }
             }
-            else -> {
-                if (liveProducts.isNotEmpty()) {
-                    Box(
-                        Modifier.fillMaxWidth().height(158.dp).clip(RoundedCornerShape(20.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF5B102A), Color(0xFF35113C), Color(0xFF1B1530))))
-                            .border(2.dp, Color(0xFFFF365D), RoundedCornerShape(20.dp)).padding(horizontal = 24.dp, vertical = 18.dp),
-                    ) {
-                        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFE51D48)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                                        androidx.tv.material3.Text("● AO VIVO", color = White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                                    }
-                                    androidx.tv.material3.Text("${liveProducts.size} PPV${if (liveProducts.size == 1) "" else "s"} COMPRADO${if (liveProducts.size == 1) "" else "S"}", color = Color(0xFFFFB7C7), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                androidx.tv.material3.Text(
-                                    if (liveProducts.size == 1) liveProducts.first().title else "Você tem ${liveProducts.size} transmissões acontecendo agora",
-                                    color = White, fontSize = 25.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                )
-                                androidx.tv.material3.Text("Sua compra foi confirmada. Entre agora para assistir pelo player JOJO WATCH.", color = Color(0xFFFFE6EB), fontSize = 13.sp, maxLines = 2)
-                            }
-                            FocusAction("ASSISTIR AGORA", primary = true, onClick = { onOpen(liveProducts.first()) })
-                        }
-                    }
-                } else {
-                    Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(18.dp),
-                    ) {
+        } else {
+            if (liveProducts.isNotEmpty()) {
+                // Um banner (e um botão) para cada transmissão ao vivo; antes só a primeira era alcançável.
+                itemsIndexed(liveProducts, key = { _, product -> "live-${product.id}-${product.eventId}" }) { index, product ->
+                    LiveBanner(product, index + 1, liveProducts.size, onOpen)
+                }
+            } else {
+                item {
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             androidx.tv.material3.Text("◉", color = Cyan, fontSize = 28.sp, fontWeight = FontWeight.Black)
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1006,11 +1127,13 @@ private fun WatchScreen(
                         }
                     }
                 }
-                if (busyMessage.isNotBlank()) StatusLine(busyMessage)
-                if (orderedProducts.isEmpty()) {
-                    EmptyRail("Nenhum PPV comprado foi encontrado nesta conta. Depois da confirmação do pagamento, ele aparece aqui automaticamente.")
-                } else {
-                    androidx.tv.material3.Text("MINHAS TRANSMISSÕES E COMPRAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+            if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
+            if (orderedProducts.isEmpty()) {
+                item { EmptyRail("Nenhum PPV comprado foi encontrado nesta conta. Depois da confirmação do pagamento, ele aparece aqui automaticamente.") }
+            } else {
+                item { androidx.tv.material3.Text("MINHAS TRANSMISSÕES E COMPRAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+                item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                         items(orderedProducts, key = { "watch-${it.id}-${it.eventId}" }) {
                             ProductCard(it, Modifier.width(270.dp), owned = true, live = it.watchEnabled && it.isLiveAt(nowMillis), onClick = onOpen)
@@ -1018,6 +1141,40 @@ private fun WatchScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveBanner(product: PpvProduct, position: Int, total: Int, onOpen: (PpvProduct) -> Unit) {
+    val compact = total > 1
+    Box(
+        Modifier.fillMaxWidth().height(if (compact) 116.dp else 158.dp).clip(RoundedCornerShape(20.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF5B102A), Color(0xFF35113C), Color(0xFF1B1530))))
+            .border(2.dp, Color(0xFFFF365D), RoundedCornerShape(20.dp))
+            .padding(horizontal = 24.dp, vertical = if (compact) 12.dp else 18.dp),
+    ) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFE51D48)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                        androidx.tv.material3.Text("● AO VIVO", color = White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                    }
+                    androidx.tv.material3.Text(
+                        if (compact) "TRANSMISSÃO $position DE $total · PPV COMPRADO" else "PPV COMPRADO",
+                        color = Color(0xFFFFB7C7), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                androidx.tv.material3.Text(
+                    product.title,
+                    color = White, fontSize = if (compact) 20.sp else 25.sp, fontWeight = FontWeight.Black,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+                )
+                if (!compact) {
+                    androidx.tv.material3.Text("Sua compra foi confirmada. Entre agora para assistir pelo player JOJO WATCH.", color = Color(0xFFFFE6EB), fontSize = 13.sp, maxLines = 2)
+                }
+            }
+            FocusAction("ASSISTIR AGORA", primary = true, onClick = { onOpen(product) })
         }
     }
 }
@@ -1149,7 +1306,13 @@ private fun TvPreferencesScreen(
 }
 
 @Composable
-private fun FightCardDialog(product: PpvProduct, onDismiss: () -> Unit) {
+private fun FightCardDialog(
+    title: String,
+    subtitle: String,
+    fightCard: List<FightCardMatch>,
+    emptyMessage: String,
+    onDismiss: () -> Unit,
+) {
     ModalScrim(onDismiss) {
         Column(
             Modifier.fillMaxWidth(0.72f).heightIn(min = 260.dp, max = 560.dp).clip(RoundedCornerShape(22.dp)).background(Panel).padding(26.dp),
@@ -1158,18 +1321,21 @@ private fun FightCardDialog(product: PpvProduct, onDismiss: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     androidx.tv.material3.Text("CARD DE LUTAS", color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    androidx.tv.material3.Text(product.title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                    val schedule = formatEventSchedule(product.eventDate, product.eventTime, System.currentTimeMillis())
-                    androidx.tv.material3.Text("${product.company} · ${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}", color = Muted, fontSize = 13.sp)
+                    androidx.tv.material3.Text(title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    if (subtitle.isNotBlank()) androidx.tv.material3.Text(subtitle, color = Muted, fontSize = 13.sp)
                 }
-                FocusAction("FECHAR", compact = true, onClick = onDismiss)
+                FocusAction("FECHAR", compact = true, initialFocus = true, onClick = onDismiss)
             }
-            if (product.fightCard.isEmpty()) {
-                StatusLine("O card ainda não foi enviado pela API da JOJOVendas para este PPV. Assim que o campo fight_card for publicado no catálogo, os combates aparecerão aqui.")
+            if (fightCard.isEmpty()) {
+                StatusLine(emptyMessage)
             } else {
+                // Cada luta recebe foco para o D-pad conseguir rolar cards longos.
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 14.dp)) {
-                    items(product.fightCard) { match ->
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Panel2).padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(fightCard) { match ->
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Panel2).clickFocus { }.padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             androidx.tv.material3.Text(match.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             if (match.participants.isNotBlank() && match.participants != match.title) androidx.tv.material3.Text(match.participants, color = Muted, fontSize = 13.sp)
                             if (match.stipulation.isNotBlank()) androidx.tv.material3.Text(match.stipulation, color = Gold, fontSize = 12.sp)
@@ -1225,7 +1391,7 @@ private fun PairingScreen(
 }
 
 @Composable
-private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, busyMessage: String, onDismiss: () -> Unit, onPlay: () -> Unit) {
+private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onPlay: () -> Unit) {
     ModalScrim(onDismiss) {
         Row(Modifier.fillMaxWidth(0.82f).height(380.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(220.dp).fillMaxHeight(), event.company)
@@ -1240,9 +1406,10 @@ private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExte
                 )
                 Spacer(Modifier.weight(1f))
                 if (busyMessage.isNotBlank()) StatusLine(busyMessage)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FocusAction(when { hasPublicPlayback -> "ASSISTIR NO ACERVO"; hasExternalSources -> "FORMATO/PLAYER NÃO INTEGRADO"; else -> "SEM VÍDEO DISPONÍVEL" }, accent = true, onClick = onPlay)
-                    FocusAction("FECHAR", onClick = onDismiss)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FocusAction("VER CARD", compact = true, onClick = onViewCard)
+                    FocusAction(when { hasPublicPlayback -> "ASSISTIR NO ACERVO"; hasExternalSources -> "FORMATO/PLAYER NÃO INTEGRADO"; else -> "SEM VÍDEO DISPONÍVEL" }, compact = true, accent = true, onClick = onPlay)
+                    FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
         }
@@ -1430,35 +1597,107 @@ private fun FocusAction(
     compact: Boolean = false,
     accent: Boolean = false,
     primary: Boolean = false,
+    live: Boolean = false,
     badgeText: String? = null,
+    initialFocus: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var blink by remember { mutableStateOf(true) }
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(live) {
+        blink = true
+        while (live) { delay(700); blink = !blink }
+    }
+    LaunchedEffect(initialFocus) {
+        if (initialFocus) {
+            delay(150)
+            runCatching { requester.requestFocus() }
+        }
+    }
     val bg = when {
+        live -> if (focused || selected) Color(0xFFFF365D) else Color(0xFFB3123A)
         primary -> if (focused) Color(0xFFFFE089) else Gold
         focused || selected -> Magenta
         accent -> Color(0xFF6D1A69)
         else -> Panel2
     }
+    val borderColor = when {
+        focused -> Cyan
+        live -> Color(0xFFFF7A93)
+        else -> Color(0xFF393149)
+    }
     Box(
         Modifier
+            .focusRequester(requester)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .border(if (focused) 2.dp else 1.dp, if (focused) Cyan else Color(0xFF393149), RoundedCornerShape(10.dp))
+            .border(if (focused || live) 2.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
             .padding(horizontal = if (compact) 15.dp else 21.dp, vertical = if (compact) 10.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (badgeText.isNullOrBlank()) {
-            androidx.tv.material3.Text(label, color = if (primary) Ink else White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
+            androidx.tv.material3.Text(label, color = if (primary && !live) Ink else White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                androidx.tv.material3.Text(label, color = White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
-                Box(Modifier.clip(RoundedCornerShape(5.dp)).background(Color(0xFFE51D48)).padding(horizontal = 7.dp, vertical = 4.dp)) {
+                androidx.tv.material3.Text(if (live) "● $label" else label, color = White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
+                Box(Modifier.clip(RoundedCornerShape(5.dp)).background(if (blink) Color(0xFFE51D48) else Color(0xFFFF8FA3)).padding(horizontal = 7.dp, vertical = 4.dp)) {
                     androidx.tv.material3.Text(badgeText, color = White, fontSize = 9.sp, fontWeight = FontWeight.Black, maxLines = 1)
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun SearchField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Panel2)
+            .border(if (focused) 3.dp else 1.dp, if (focused) Cyan else Color(0xFF393149), RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        androidx.tv.material3.Text("BUSCAR", color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) androidx.tv.material3.Text(placeholder, color = Muted, fontSize = 16.sp, maxLines = 1)
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(color = White, fontSize = 18.sp, fontWeight = FontWeight.Medium),
+                cursorBrush = SolidColor(Cyan),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    keyboard?.hide()
+                    focusManager.moveFocus(FocusDirection.Down)
+                }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+                    .onPreviewKeyEvent { event ->
+                        when {
+                            // No controle remoto, OK abre o teclado na tela.
+                            event.type == KeyEventType.KeyDown &&
+                                (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) -> {
+                                keyboard?.show()
+                                true
+                            }
+                            // Setas laterais saem do campo (senão o foco fica preso no cursor).
+                            event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight -> focusManager.moveFocus(FocusDirection.Right)
+                            event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft -> focusManager.moveFocus(FocusDirection.Left)
+                            else -> false
+                        }
+                    },
+            )
         }
     }
 }
@@ -1512,6 +1751,20 @@ private fun createQr(value: String): Bitmap? = runCatching {
         setPixels(pixels, 0, matrix.width, 0, 0, matrix.width, matrix.height)
     }
 }.getOrNull()
+
+private val AccentMarks = Regex("\\p{Mn}+")
+private val NonSearchChars = Regex("[^a-z0-9]+")
+
+/** Minúsculas, sem acento e sem pontuação: "Royal Rumble" casa com "royal-rumble 2020". */
+private fun normalizeSearch(value: String): String =
+    java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        .replace(AccentMarks, "")
+        .lowercase(Locale.ROOT)
+        .replace(NonSearchChars, " ")
+        .trim()
+
+private fun searchKey(event: LibraryEvent): String =
+    normalizeSearch("${event.title} ${event.show} ${event.brand} ${event.company} ${event.date} ${event.year}")
 
 private fun normalizeArtworkTitle(value: String): String =
     value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")

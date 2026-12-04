@@ -19,6 +19,8 @@ data class LibraryEvent(
     val show: String = "",
     val isPpv: Boolean = false,
     val brand: String = "",
+    /** Card de lutas quando o catálogo da biblioteca o envia (mesmo formato do fight_card dos PPVs). */
+    val fightCard: List<FightCardMatch> = emptyList(),
 )
 
 data class PpvProduct(
