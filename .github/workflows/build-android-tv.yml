@@ -105,8 +105,8 @@ jobs:
 
           cat > release/jojo-tv-update.json <<EOF
           {
-            "versionCode": ${{ 2000 + github.run_number }},
-            "versionName": "0.2.${{ github.run_number }}",
+            "versionCode": ${JOJO_RELEASE_CODE},
+            "versionName": "${JOJO_RELEASE_NAME}",
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/JOJO-TV.apk",
             "sha256": "$SHA",
             "notes": "Nova versão do JOJO TV. Atualização publicada automaticamente pelo GitHub."
