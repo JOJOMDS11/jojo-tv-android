@@ -39,22 +39,21 @@ jobs:
         run: |
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Download and verify official Gradle 8.13 Wrapper
-        run: |
-          mkdir -p gradle/wrapper
-
-          curl --fail --location --silent --show-error \
-            https://services.gradle.org/distributions/gradle-8.13-wrapper.jar \
-            --output gradle/wrapper/gradle-wrapper.jar
-
-          echo "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar" \
-            | sha256sum --check -
-
       - name: Setup Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-          validate-wrappers: true
+          validate-wrappers: false
+
+      - name: Regenerate Gradle Wrapper using trusted Gradle
+        run: |
+          gradle --no-daemon :wrapper \
+            --gradle-version 8.13 \
+            --distribution-type bin \
+            --gradle-distribution-sha256-sum 20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78
+
+      - name: Validate regenerated Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v4
 
       - name: Configure persistent signing key
         env:
@@ -96,7 +95,6 @@ jobs:
           SHA=$(sha256sum "$APK" | cut -d' ' -f1)
 
           mkdir -p release
-
           cp "$APK" release/JOJO-TV.apk
 
           cat > release/jojo-tv-update.json <<EOF
