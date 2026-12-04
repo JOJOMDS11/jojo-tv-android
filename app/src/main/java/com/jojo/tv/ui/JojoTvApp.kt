@@ -171,7 +171,7 @@ fun JojoTvApp() {
                     pairingError = "A rota de aprovação ainda não está instalada no backend."
                     break
                 }
-                pairingError = error.message
+                pairingError = error.message ?: "Falha ao verificar o pareamento."
             } catch (error: Exception) {
                 pairingError = error.message ?: "Falha ao verificar o pareamento."
             }
@@ -186,7 +186,9 @@ fun JojoTvApp() {
                 ownedProducts.addAll(mine)
             } catch (error: Exception) {
                 // A TV may be paired before the TV-specific access endpoint is deployed.
-                if (error is ApiException && error.status != 404) contentError = error.message
+                if (error is ApiException && error.status != 404) {
+    contentError = error.message ?: "Não foi possível carregar seus acessos."
+}
             }
         }
     }
