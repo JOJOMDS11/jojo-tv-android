@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 class AppUpdater(private val context: Context) {
     private val client = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
     // Latest release publishes this manifest and JOJO-TV.apk automatically.
-    private val manifestUrl = "https://github.com/jojomds11/wrestling-chronology-feed/releases/latest/download/jojo-tv-update.json"
+    private val manifestUrl = "https://github.com/JOJOMDS11/jojo-tv-android/releases/latest/download/jojo-tv-update.json"
 
     suspend fun check(): AppUpdate? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(manifestUrl).header("Cache-Control", "no-cache").build()
