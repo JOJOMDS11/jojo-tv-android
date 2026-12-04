@@ -91,6 +91,7 @@ import com.jojo.tv.data.isLiveAt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -108,6 +109,8 @@ private val White = Color(0xFFF8F5FF)
 private val Gold = Color(0xFFE9C349)
 
 private val CatalogCompanies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
+
+private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING, ERROR }
 
 private enum class Destination { HOME, NEWS, LIBRARY, STORE, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
@@ -144,6 +147,11 @@ fun JojoTvApp() {
     var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf("") }
+    var updatePhase by remember { mutableStateOf(UpdatePhase.IDLE) }
+    var updateProgress by remember { mutableStateOf(0f) }
+    var updateBytesLabel by remember { mutableStateOf("") }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var updateCheckMessage by remember { mutableStateOf("") }
     var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedCardProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var accountMessage by remember { mutableStateOf("") }
@@ -284,6 +292,84 @@ fun JojoTvApp() {
             scope.launch { runCatching { repository.revokeDevice(token) } }
         }
         startPairing()
+    }
+
+    // Abre o instalador do Android; se a TV ainda não liberou "apps desconhecidos", abre os ajustes e espera.
+    fun proceedInstall(apk: File) {
+        scope.launch {
+            try {
+                if (!updater.canInstall()) {
+                    updatePhase = UpdatePhase.NEEDS_PERMISSION
+                    updater.openInstallPermissionSettings()
+                    return@launch
+                }
+                updatePhase = UpdatePhase.INSTALLING
+                updater.launchInstaller(apk)
+            } catch (error: Exception) {
+                updateError = error.message ?: "Falha ao abrir o instalador."
+                updatePhase = UpdatePhase.ERROR
+            }
+        }
+    }
+
+    fun startUpdate() {
+        val selected = availableUpdate ?: return
+        if (updateBusy) return
+        scope.launch {
+            updateBusy = true
+            updateError = ""
+            try {
+                var apk: File? = downloadedApk?.takeIf { it.exists() } ?: updater.cachedApk(selected)
+                if (apk == null) {
+                    updatePhase = UpdatePhase.DOWNLOADING
+                    updateProgress = 0f
+                    updateBytesLabel = "Conectando ao GitHub…"
+                    apk = updater.download(selected) { read, total ->
+                        updateProgress = if (total > 0) (read.toFloat() / total).coerceIn(0f, 1f) else -1f
+                        updateBytesLabel = formatDownloadSize(read, total)
+                    }
+                }
+                downloadedApk = apk
+                updateBusy = false
+                proceedInstall(apk)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                updateError = error.message ?: "Falha ao baixar a atualização."
+                updatePhase = UpdatePhase.ERROR
+            } finally {
+                updateBusy = false
+            }
+        }
+    }
+
+    fun checkUpdateNow() {
+        scope.launch {
+            updateCheckMessage = "Procurando atualização…"
+            try {
+                val found = updater.check()
+                if (found == null) {
+                    updateCheckMessage = "Você já está na versão mais recente (${com.jojo.tv.BuildConfig.VERSION_NAME})."
+                } else {
+                    if (availableUpdate?.versionCode != found.versionCode) downloadedApk = null
+                    availableUpdate = found
+                    updatePhase = UpdatePhase.IDLE
+                    updateError = ""
+                    updateCheckMessage = "Versão ${found.versionName} disponível."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                updateCheckMessage = error.message ?: "Não foi possível verificar as atualizações."
+            }
+        }
+    }
+
+    // Depois que a pessoa libera "apps desconhecidos" nos ajustes e volta, a instalação continua sozinha.
+    LaunchedEffect(updatePhase) {
+        if (updatePhase != UpdatePhase.NEEDS_PERMISSION) return@LaunchedEffect
+        while (!updater.canInstall()) delay(1000)
+        downloadedApk?.let { proceedInstall(it) }
     }
 
     // Busca em "TODAS": o índice inicial só tem uma prévia, então carrega (uma vez) o catálogo de cada companhia.
@@ -534,6 +620,8 @@ fun JojoTvApp() {
                     appVersion = com.jojo.tv.BuildConfig.VERSION_NAME,
                     message = accountMessage,
                     onPreferences = { destination = Destination.PREFERENCES },
+                    updateMessage = updateCheckMessage,
+                    onCheckUpdate = ::checkUpdateNow,
                     onRefresh = ::refreshMyAccess,
                     onWatch = { destination = Destination.WATCH },
                     onDisconnect = { disconnectConfirm = true },
@@ -685,28 +773,22 @@ fun JojoTvApp() {
         if (showStoreQr) {
             StoreQrDialog(url = NetworkApi.PPV_API, onDismiss = { showStoreQr = false })
         }
-        if (availableUpdate != null) {
-            Dialog(onDismissRequest = { if (!updateBusy) availableUpdate = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                Column(Modifier.fillMaxWidth(0.72f).clip(RoundedCornerShape(20.dp)).background(Panel).padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    androidx.tv.material3.Text("Atualização do JOJO TV", color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                    androidx.tv.material3.Text("Versão ${availableUpdate!!.versionName} disponível", color = Cyan, fontSize = 18.sp)
-                    androidx.tv.material3.Text(availableUpdate!!.notes, color = Muted, fontSize = 15.sp)
-                    if (updateError.isNotBlank()) androidx.tv.material3.Text(updateError, color = Color(0xFFFF7777), fontSize = 14.sp)
-                    if (updateBusy) androidx.tv.material3.Text("Baixando e verificando o APK…", color = White)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        androidx.tv.material3.Button(onClick = { availableUpdate = null }, enabled = !updateBusy) { androidx.tv.material3.Text("Agora não") }
-                        androidx.tv.material3.Button(onClick = {
-                            val selected = availableUpdate ?: return@Button
-                            scope.launch {
-                                updateBusy = true; updateError = ""
-                                try { updater.downloadAndInstall(selected) }
-                                catch (error: Exception) { updateError = error.message ?: "Falha ao iniciar a instalação." }
-                                finally { updateBusy = false }
-                            }
-                        }, enabled = !updateBusy) { androidx.tv.material3.Text(if (updateBusy) "Aguarde…" else "Atualizar agora") }
+        availableUpdate?.let { update ->
+            UpdateDialog(
+                update = update,
+                phase = updatePhase,
+                progress = updateProgress,
+                bytesLabel = updateBytesLabel,
+                error = updateError,
+                onStart = ::startUpdate,
+                onOpenSettings = { updater.openInstallPermissionSettings() },
+                onDismiss = {
+                    if (!updateBusy) {
+                        availableUpdate = null
+                        updatePhase = UpdatePhase.IDLE
                     }
-                }
-            }
+                },
+            )
         }
     }
 }
@@ -1187,6 +1269,8 @@ private fun AccountScreen(
     appVersion: String,
     message: String,
     onPreferences: () -> Unit,
+    updateMessage: String,
+    onCheckUpdate: () -> Unit,
     onRefresh: () -> Unit,
     onWatch: () -> Unit,
     onDisconnect: () -> Unit,
@@ -1215,6 +1299,12 @@ private fun AccountScreen(
                     FocusAction("ATUALIZAR COMPRAS", onClick = onRefresh)
                     FocusAction("ABRIR JOJO WATCH", primary = true, onClick = onWatch)
                 } else FocusAction("CONECTAR PELO CELULAR", primary = true, onClick = onPair)
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusAction("BUSCAR ATUALIZAÇÃO", compact = true, onClick = onCheckUpdate)
+                if (updateMessage.isNotBlank()) androidx.tv.material3.Text(updateMessage, color = Muted, fontSize = 13.sp, maxLines = 2, modifier = Modifier.weight(1f))
             }
         }
         item {
@@ -1264,6 +1354,106 @@ private fun AccountInfoTile(label: String, value: String) {
         androidx.tv.material3.Text(label, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         androidx.tv.material3.Text(value, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+@Composable
+private fun UpdateDialog(
+    update: AppUpdate,
+    phase: UpdatePhase,
+    progress: Float,
+    bytesLabel: String,
+    error: String,
+    onStart: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // Relógio da animação (sem depender de bibliotecas de animação).
+    var tick by remember { mutableStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(40)
+            tick = (tick + 0.025f) % 1f
+        }
+    }
+    val dots = ".".repeat(1 + (tick * 3).toInt())
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxWidth(0.72f).clip(RoundedCornerShape(20.dp)).background(Panel).padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            androidx.tv.material3.Text("Atualização do JOJO TV", color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            androidx.tv.material3.Text("Versão ${update.versionName} disponível", color = Cyan, fontSize = 18.sp)
+            when (phase) {
+                UpdatePhase.IDLE -> {
+                    androidx.tv.material3.Text(update.notes, color = Muted, fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FocusAction("AGORA NÃO", onClick = onDismiss)
+                        FocusAction("ATUALIZAR AGORA", primary = true, initialFocus = true, onClick = onStart)
+                    }
+                }
+                UpdatePhase.DOWNLOADING -> {
+                    androidx.tv.material3.Text("Baixando a nova versão$dots", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    UpdateBar(progress, tick)
+                    androidx.tv.material3.Text(bytesLabel, color = Muted, fontSize = 14.sp)
+                    androidx.tv.material3.Text("Não desligue a TV. Quando terminar, o Android pedirá para você confirmar a instalação.", color = Muted, fontSize = 13.sp)
+                }
+                UpdatePhase.NEEDS_PERMISSION -> {
+                    androidx.tv.material3.Text("Download concluído e verificado ✔", color = Color(0xFF39D98A), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text(
+                        "Falta um passo: libere \"Instalar apps desconhecidos\" para o JOJO TV nos ajustes que acabaram de abrir. Ao voltar, a instalação continua sozinha.",
+                        color = White, fontSize = 15.sp,
+                    )
+                    UpdateBar(-1f, tick)
+                    androidx.tv.material3.Text("Se os ajustes não abriram: Configurações > Apps > Segurança e restrições > Fontes desconhecidas.", color = Muted, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FocusAction("ABRIR AJUSTES", primary = true, initialFocus = true, onClick = onOpenSettings)
+                        FocusAction("CANCELAR", onClick = onDismiss)
+                    }
+                }
+                UpdatePhase.INSTALLING -> {
+                    androidx.tv.material3.Text("Quase lá$dots", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("O Android abriu a tela de instalação. Escolha INSTALAR; o JOJO TV reinicia sozinho na versão nova.", color = Muted, fontSize = 15.sp)
+                    UpdateBar(-1f, tick)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FocusAction("ABRIR INSTALADOR DE NOVO", primary = true, initialFocus = true, onClick = onStart)
+                        FocusAction("FECHAR", onClick = onDismiss)
+                    }
+                }
+                UpdatePhase.ERROR -> {
+                    androidx.tv.material3.Text(error, color = Color(0xFFFF7777), fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FocusAction("TENTAR NOVAMENTE", primary = true, initialFocus = true, onClick = onStart)
+                        FocusAction("FECHAR", onClick = onDismiss)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Barra de progresso com brilho em movimento. progress < 0 = tamanho desconhecido (só o brilho). */
+@Composable
+private fun UpdateBar(progress: Float, tick: Float) {
+    Box(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(Panel2)) {
+        if (progress >= 0f) {
+            Box(
+                Modifier.fillMaxWidth(progress.coerceIn(0.03f, 1f)).fillMaxHeight()
+                    .background(Brush.horizontalGradient(listOf(Magenta, Cyan)))
+            )
+        } else {
+            Box(Modifier.fillMaxSize().background(Color(0x66E72ABF)))
+        }
+        Row(Modifier.fillMaxSize()) {
+            Spacer(Modifier.weight(0.001f + tick * 0.78f))
+            Box(Modifier.weight(0.22f).fillMaxHeight().background(Color(0x66FFFFFF)))
+            Spacer(Modifier.weight(0.001f + (1f - tick) * 0.78f))
+        }
+    }
+}
+
+private fun formatDownloadSize(read: Long, total: Long): String {
+    fun mb(value: Long) = String.format(Locale("pt", "BR"), "%.1f", value / 1_048_576.0)
+    return if (total > 0) "${mb(read)} de ${mb(total)} MB · ${read * 100 / total}%" else "${mb(read)} MB baixados"
 }
 
 @Composable
