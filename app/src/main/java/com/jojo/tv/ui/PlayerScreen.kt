@@ -54,6 +54,9 @@ fun PlayerScreen(grant: PlaybackGrant, onExit: () -> Unit) {
                         PlayerView(viewContext).apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                             useController = true
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            post { requestFocus() }
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                             this.player = player
