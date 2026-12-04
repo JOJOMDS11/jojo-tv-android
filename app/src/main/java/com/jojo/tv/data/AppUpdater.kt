@@ -3,6 +3,8 @@ package com.jojo.tv.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,13 +12,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
- data class AppUpdate(val versionCode: Int, val versionName: String, val apkUrl: String, val sha256: String, val notes: String)
+data class AppUpdate(val versionCode: Int, val versionName: String, val apkUrl: String, val sha256: String, val notes: String)
 
 class AppUpdater(private val context: Context) {
-    private val client = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().callTimeout(300, TimeUnit.SECONDS).build()
     // Latest release publishes this manifest and JOJO-TV.apk automatically.
     private val manifestUrl = "https://github.com/JOJOMDS11/jojo-tv-android/releases/latest/download/jojo-tv-update.json"
 
@@ -34,9 +37,34 @@ class AppUpdater(private val context: Context) {
         }
     }
 
-    suspend fun downloadAndInstall(update: AppUpdate) = withContext(Dispatchers.IO) {
+    /** O Android só deixa um app instalar outro se o usuário liberar "apps desconhecidos" para ele. */
+    private suspend fun ensureInstallPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (context.packageManager.canRequestPackageInstalls()) return
+        withContext(Dispatchers.Main) {
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                // Algumas TVs não têm essa tela. O texto abaixo explica o caminho manual.
+            }
+        }
+        throw IOException(
+            "Para atualizar, libere \"Instalar apps desconhecidos\" para o JOJO TV na tela de configurações " +
+                "(ou em Configurações > Apps > Segurança). Depois volte e toque em Atualizar agora."
+        )
+    }
+
+    suspend fun downloadAndInstall(update: AppUpdate) {
+        ensureInstallPermission()
+        downloadVerifyAndOpen(update)
+    }
+
+    private suspend fun downloadVerifyAndOpen(update: AppUpdate) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(update.apkUrl).build()
         val apk = File(context.cacheDir, "jojo-tv-update.apk")
+        apk.delete()
         var digest = ""
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Não foi possível baixar a atualização (${response.code}).")
@@ -62,7 +90,11 @@ class AppUpdater(private val context: Context) {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(intent)
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                throw IOException("Esta TV não abriu o instalador de apps. Instale o APK pelo Downloader.")
+            }
         }
     }
 
