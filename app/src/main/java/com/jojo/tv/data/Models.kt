@@ -12,6 +12,8 @@ data class LibraryEvent(
     val publicPlaybackUrl: String = "",
     val publicPlaybackType: String = "",
     val hasExternalSources: Boolean = false,
+    val show: String = "",
+    val isPpv: Boolean = false,
 )
 
 data class PpvProduct(

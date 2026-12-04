@@ -3,6 +3,9 @@ package com.jojo.tv.data
 import org.json.JSONObject
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
+    private val companyCache = mutableMapOf<String, List<LibraryEvent>>()
+
+    /** Prévia rápida da home. Só entram eventos com vídeo que a TV consegue tocar. */
     suspend fun loadLibrary(): List<LibraryEvent> {
         val root = api.get("${NetworkApi.LIBRARY_BASE}/assets/fast-home.json")
         val companies = root.optJSONObject("companies") ?: return emptyList()
@@ -13,26 +16,97 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             val rows = companies.optJSONArray(company) ?: continue
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
-                val id = row.optString("id").ifBlank { "$company-$index" }
-                val title = row.optString("title").ifBlank { row.optString("show") }
-                if (title.isBlank()) continue
-                val publicSource = findPublicArchiveSource(row.optJSONArray("sources"))
-                results += LibraryEvent(
-                    id = id,
-                    company = company.uppercase(),
-                    title = title,
-                    date = row.optString("date"),
-                    year = row.optInt("year"),
-                    thumbnail = httpsOnly(row.optString("thumbnail").ifBlank { row.optString("poster") }),
-                    description = row.optString("description"),
-                    durationSeconds = row.optDouble("duration", 0.0),
-                    publicPlaybackUrl = publicSource.first,
-                    publicPlaybackType = publicSource.second,
-                    hasExternalSources = (row.optJSONArray("sources")?.length() ?: 0) > 0,
-                )
+                toEvent(company, row, index)?.let { results += it }
             }
         }
-        return results.sortedWith(compareByDescending<LibraryEvent> { it.date }.thenBy { it.title })
+        return sortEvents(results)
+    }
+
+    /** Catálogo completo de uma empresa (ex.: "WWE"), lido em streaming e guardado em memória. */
+    suspend fun loadCompany(code: String): List<LibraryEvent> {
+        val key = code.lowercase()
+        companyCache[key]?.let { return it }
+        val events = api.streamJson("${NetworkApi.LIBRARY_BASE}/$key.json") { reader ->
+            val results = mutableListOf<LibraryEvent>()
+            reader.beginObject()
+            while (reader.hasNext()) {
+                if (reader.nextName() == "catalogue") {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "episodes") {
+                            reader.beginArray()
+                            var index = 0
+                            while (reader.hasNext()) {
+                                val row = readAny(reader) as? JSONObject
+                                if (row != null) toEvent(key, row, index)?.let { results += it }
+                                index++
+                            }
+                            reader.endArray()
+                        } else reader.skipValue()
+                    }
+                    reader.endObject()
+                } else reader.skipValue()
+            }
+            reader.endObject()
+            results
+        }
+        val sorted = sortEvents(events)
+        companyCache[key] = sorted
+        return sorted
+    }
+
+    private fun sortEvents(list: List<LibraryEvent>): List<LibraryEvent> =
+        list.sortedWith(compareByDescending<LibraryEvent> { it.date }.thenBy { it.title })
+
+    /** Converte uma linha do catálogo. Retorna null se não houver vídeo compatível com a TV. */
+    private fun toEvent(company: String, row: JSONObject, index: Int): LibraryEvent? {
+        val title = row.optString("title").ifBlank { row.optString("show") }
+        if (title.isBlank()) return null
+        val publicSource = findPublicArchiveSource(row.optJSONArray("sources"))
+        if (publicSource.first.isBlank()) return null
+        val show = row.optString("show")
+        return LibraryEvent(
+            id = row.optString("id").ifBlank { "$company-$index" },
+            company = company.uppercase(),
+            title = title,
+            date = row.optString("date"),
+            year = row.optInt("year"),
+            thumbnail = httpsOnly(row.optString("thumbnail").ifBlank { row.optString("poster") }),
+            description = row.optString("description"),
+            durationSeconds = row.optDouble("duration", 0.0),
+            publicPlaybackUrl = publicSource.first,
+            publicPlaybackType = publicSource.second,
+            hasExternalSources = (row.optJSONArray("sources")?.length() ?: 0) > 0,
+            show = show,
+            isPpv = show.trim().lowercase() in PPV_SHOWS,
+        )
+    }
+
+    private fun readAny(reader: android.util.JsonReader): Any? = when (reader.peek()) {
+        android.util.JsonToken.BEGIN_OBJECT -> {
+            val obj = JSONObject()
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val name = reader.nextName()
+                obj.put(name, readAny(reader) ?: JSONObject.NULL)
+            }
+            reader.endObject()
+            obj
+        }
+        android.util.JsonToken.BEGIN_ARRAY -> {
+            val array = org.json.JSONArray()
+            reader.beginArray()
+            while (reader.hasNext()) array.put(readAny(reader) ?: JSONObject.NULL)
+            reader.endArray()
+            array
+        }
+        android.util.JsonToken.STRING -> reader.nextString()
+        android.util.JsonToken.NUMBER -> reader.nextString().toDoubleOrNull() ?: 0.0
+        android.util.JsonToken.BOOLEAN -> reader.nextBoolean()
+        else -> {
+            reader.skipValue()
+            null
+        }
     }
 
     suspend fun loadPpvCatalog(): List<PpvProduct> {
@@ -162,6 +236,10 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val uri = java.net.URI(value.trim())
         if (uri.scheme == "https" && uri.host != null && uri.userInfo == null) uri.toString() else ""
     } catch (_: Exception) { "" }
+
+    private companion object {
+        val PPV_SHOWS = setOf("ppv", "ple", "weekly ppv", "premium live event")
+    }
 
     private fun String.encodePathSegment(): String = java.net.URLEncoder.encode(this, Charsets.UTF_8.name()).replace("+", "%20")
 }

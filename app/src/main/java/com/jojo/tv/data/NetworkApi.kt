@@ -18,6 +18,11 @@ class NetworkApi {
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    private val streamClient = client.newBuilder()
+        .readTimeout(40, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
+        .build()
+
     suspend fun get(url: String, bearer: String? = null): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
             .header("Accept", "application/json")
@@ -33,6 +38,18 @@ class NetworkApi {
             .header("Cache-Control", "no-store")
         if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
         execute(builder.build())
+    }
+
+    /** Lê um JSON grande em streaming, sem carregar o arquivo inteiro na memória da TV. */
+    suspend fun <T> streamJson(url: String, block: (android.util.JsonReader) -> T): T = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url).get()
+            .header("Accept", "application/json")
+            .build()
+        streamClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ApiException(response.code, "Erro HTTP ${response.code}")
+            val body = response.body ?: throw ApiException(response.code, "Resposta vazia do servidor.")
+            android.util.JsonReader(java.io.InputStreamReader(body.byteStream(), Charsets.UTF_8)).use(block)
+        }
     }
 
     private fun execute(request: Request): JSONObject {
