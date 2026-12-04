@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1029,71 +1030,99 @@ private fun LibraryScreen(
         }
     }
     val rows = remember(filtered) { filtered.chunked(4) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                androidx.tv.material3.Text("ACERVO", color = White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text(
-                    when {
-                        loading -> "Carregando $selectedCompany…"
-                        searching -> "${filtered.size} resultado(s) para \"$query\"" + if (searchLoading) " · buscando em todas as companhias…" else ""
-                        selectedCompany == "TODAS" -> "${filtered.size} eventos com vídeo compatível"
-                        else -> "${filtered.size} eventos no catálogo de $selectedCompany"
-                    },
-                    color = Muted, fontSize = 14.sp,
-                )
+    // A tela inteira é UMA lista rolável (cabeçalho + filtros + shows). Antes os shows ficavam numa
+    // lista aninhada espremida no fim da tela e o D-pad não conseguia descer até eles.
+    val listState = rememberLazyListState()
+    val hasBrandBlock = selectedCompany != "TODAS" && (brands.isNotEmpty() || !loading)
+    val yearsIndex = if (years.isNotEmpty()) 3 + (if (hasBrandBlock) 1 else 0) else 0
+    var firstFilterRun by remember { mutableStateOf(true) }
+    LaunchedEffect(selectedYear, selectedBrand, onlyPpv) {
+        if (firstFilterRun) { firstFilterRun = false; return@LaunchedEffect }
+        // Ao escolher ano/brand, sobe a faixa de anos para o topo e mostra os shows logo abaixo.
+        listState.animateScrollToItem(yearsIndex)
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state = listState,
+        contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 20.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    androidx.tv.material3.Text("ACERVO", color = White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text(
+                        when {
+                            loading -> "Carregando $selectedCompany…"
+                            searching -> "${filtered.size} resultado(s) para \"$query\"" + if (searchLoading) " · buscando em todas as companhias…" else ""
+                            selectedCompany == "TODAS" -> "${filtered.size} eventos com vídeo compatível"
+                            else -> "${filtered.size} eventos no catálogo de $selectedCompany"
+                        },
+                        color = Muted, fontSize = 14.sp,
+                    )
+                }
+                FocusAction(if (onlyPpv) "SOMENTE PPVs: LIGADO" else "SOMENTE PPVs: DESLIGADO", selected = onlyPpv, compact = true, onClick = onTogglePpv)
+                FocusAction("SURPREENDA-ME", primary = true, compact = true) { onSurprise(filtered) }
             }
-            FocusAction(if (onlyPpv) "SOMENTE PPVs: LIGADO" else "SOMENTE PPVs: DESLIGADO", selected = onlyPpv, compact = true, onClick = onTogglePpv)
-            FocusAction("SURPREENDA-ME", primary = true, compact = true) { onSurprise(filtered) }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SearchField(
-                value = searchQuery,
-                onValueChange = onSearch,
-                placeholder = "Buscar show ou PPV · ex.: Royal Rumble",
-                modifier = Modifier.weight(1f),
-            )
-            if (searching) FocusAction("LIMPAR", compact = true) { onSearch("") }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SearchField(
+                    value = searchQuery,
+                    onValueChange = onSearch,
+                    placeholder = "Buscar show ou PPV · ex.: Royal Rumble",
+                    modifier = Modifier.weight(1f),
+                )
+                if (searching) FocusAction("LIMPAR", compact = true) { onSearch("") }
+            }
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(companies) { company -> FocusAction(company, selected = selectedCompany == company, compact = true) { onCompany(company) } }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(companies) { company -> FocusAction(company, selected = selectedCompany == company, compact = true) { onCompany(company) } }
+            }
         }
         if (selectedCompany != "TODAS" && brands.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                androidx.tv.material3.Text("BRANDS / PROGRAMAS", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item {
-                        FocusAction("TODAS", selected = selectedBrand == "TODAS", compact = true) { onBrand("TODAS") }
-                    }
-                    items(brands, key = { it }) { brand ->
-                        val brandEvent = base.firstOrNull { (it.brand.ifBlank { it.show }) == brand && it.thumbnail.isNotBlank() }
-                        val cover = brandEvent?.thumbnail ?: companyFallbackArtwork(selectedCompany)
-                        BrandImageCard(brand, cover, selectedBrand == brand) { onBrand(brand) }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.tv.material3.Text("BRANDS / PROGRAMAS", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item {
+                            FocusAction("TODAS", selected = selectedBrand == "TODAS", compact = true) { onBrand("TODAS") }
+                        }
+                        items(brands, key = { it }) { brand ->
+                            val brandEvent = base.firstOrNull { (it.brand.ifBlank { it.show }) == brand && it.thumbnail.isNotBlank() }
+                            val cover = brandEvent?.thumbnail ?: companyFallbackArtwork(selectedCompany)
+                            BrandImageCard(brand, cover, selectedBrand == brand) { onBrand(brand) }
+                        }
                     }
                 }
             }
         } else if (selectedCompany != "TODAS" && !loading) {
-            StatusLine("O catálogo de $selectedCompany não informa a brand/show nos registros disponíveis. Os eventos continuam listados sem filtro de brand.")
+            item {
+                StatusLine("O catálogo de $selectedCompany não informa a brand/show nos registros disponíveis. Os eventos continuam listados sem filtro de brand.")
+            }
         }
         if (years.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf(0) + years) { year ->
-                    FocusAction(if (year == 0) "TODOS OS ANOS" else year.toString(), selected = selectedYear == year, compact = true) { onYear(year) }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(0) + years) { year ->
+                        FocusAction(if (year == 0) "TODOS OS ANOS" else year.toString(), selected = selectedYear == year, compact = true) { onYear(year) }
+                    }
                 }
             }
         }
         when {
-            loading -> EmptyRail("Carregando o acervo completo de $selectedCompany… pode levar alguns segundos.")
-            filtered.isEmpty() && searching -> EmptyRail(
-                if (searchLoading) "Buscando \"$query\" em todas as companhias…" else "Nenhum resultado para \"$query\". Tente outro nome ou escolha uma companhia."
-            )
-            filtered.isEmpty() -> EmptyRail("Nenhum evento para esse filtro. Tente outra brand, outro ano ou TODAS.")
-            else -> LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
-                items(rows) { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
+            loading -> item { EmptyRail("Carregando o acervo completo de $selectedCompany… pode levar alguns segundos.") }
+            filtered.isEmpty() && searching -> item {
+                EmptyRail(
+                    if (searchLoading) "Buscando \"$query\" em todas as companhias…" else "Nenhum resultado para \"$query\". Tente outro nome ou escolha uma companhia."
+                )
+            }
+            filtered.isEmpty() -> item { EmptyRail("Nenhum evento para esse filtro. Tente outra brand, outro ano ou TODAS.") }
+            else -> items(rows) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
