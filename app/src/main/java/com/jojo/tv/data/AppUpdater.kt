@@ -37,12 +37,24 @@ class AppUpdater(private val context: Context) {
     suspend fun downloadAndInstall(update: AppUpdate) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(update.apkUrl).build()
         val apk = File(context.cacheDir, "jojo-tv-update.apk")
+        var digest = ""
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Não foi possível baixar a atualização (${response.code}).")
             val body = response.body ?: error("Arquivo de atualização vazio.")
-            body.byteStream().use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
+            val sha = MessageDigest.getInstance("SHA-256")
+            body.byteStream().use { input ->
+                apk.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        sha.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            digest = sha.digest().joinToString("") { "%02x".format(it) }
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(apk.readBytes()).joinToString("") { "%02x".format(it) }
         if (!digest.equals(update.sha256, true)) { apk.delete(); error("A verificação de integridade do APK falhou.") }
         withContext(Dispatchers.Main) {
             val uri: Uri = FileProvider.getUriForFile(context, context.packageName + ".files", apk)
