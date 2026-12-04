@@ -7,12 +7,14 @@ plugins {
 android {
     signingConfigs {
         create("release") {
-            val storePath = System.getenv("JOJO_TV_KEYSTORE_PATH")
+            // trim(): secrets colados no GitHub costumam vir com quebra de linha no final.
+            fun env(name: String) = System.getenv(name)?.trim()
+            val storePath = env("JOJO_TV_KEYSTORE_PATH")
             if (!storePath.isNullOrBlank()) {
                 storeFile = file(storePath)
-                storePassword = System.getenv("JOJO_TV_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("JOJO_TV_KEY_ALIAS")
-                keyPassword = System.getenv("JOJO_TV_KEY_PASSWORD")
+                storePassword = env("JOJO_TV_KEYSTORE_PASSWORD")
+                keyAlias = env("JOJO_TV_KEY_ALIAS")
+                keyPassword = env("JOJO_TV_KEY_PASSWORD")
             }
         }
     }
