@@ -186,9 +186,7 @@ fun JojoTvApp() {
                 ownedProducts.addAll(mine)
             } catch (error: Exception) {
                 // A TV may be paired before the TV-specific access endpoint is deployed.
-                if (error is ApiException && error.status != 404) {
-    contentError = error.message ?: "Não foi possível carregar seus acessos."
-}
+                if (error is ApiException && error.status != 404) contentError = error.message ?: "Não foi possível carregar seus acessos."
             }
         }
     }
