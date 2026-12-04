@@ -7,7 +7,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -405,19 +404,25 @@ private fun HomeScreen(
         }
         if (error.isNotBlank()) item { StatusLine(error) }
         item {
-            SectionHeader("ADICIONADOS AO ACERVO", "${events.size} eventos", onShowLibrary)
-            EventRail(events.take(18), onOpenEvent)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionHeader("ADICIONADOS AO ACERVO", "${events.size} eventos", onShowLibrary)
+                EventRail(events.take(18), onOpenEvent)
+            }
         }
         item {
-            SectionHeader("PPV E EVENTOS ESPECIAIS", "${products.size} ofertas", onShowStore)
-            if (products.isEmpty()) EmptyRail("As ofertas publicadas na JOJOVendas aparecerão aqui.")
-            else PpvRail(products.take(12), onOpenProduct)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionHeader("PPV E EVENTOS ESPECIAIS", "${products.size} ofertas", onShowStore)
+                if (products.isEmpty()) EmptyRail("As ofertas publicadas na JOJOVendas aparecerão aqui.")
+                else PpvRail(products.take(12), onOpenProduct)
+            }
         }
         item {
-            SectionHeader("COMPANHIAS", "Explore por catálogo", onShowLibrary)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(listOf("WWE", "AEW", "TNA", "NJPW", "WCW", "ECW", "ROH", "STARDOM")) { company ->
-                    FocusAction(company, compact = false, onClick = onShowLibrary)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionHeader("COMPANHIAS", "Explore por catálogo", onShowLibrary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(listOf("WWE", "AEW", "TNA", "NJPW", "WCW", "ECW", "ROH", "STARDOM")) { company ->
+                        FocusAction(company, compact = false, onClick = onShowLibrary)
+                    }
                 }
             }
         }
@@ -648,7 +653,6 @@ private fun FocusAction(
     Box(
         Modifier
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
@@ -665,7 +669,6 @@ private fun Modifier.clickFocus(onClick: () -> Unit): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { focused = it.isFocused }
-        .focusable()
         .clickable(onClick = onClick)
         .border(
             if (focused) 3.dp else 1.dp,
