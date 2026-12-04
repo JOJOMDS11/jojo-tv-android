@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import com.jojo.tv.data.AppUpdater
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
 import com.jojo.tv.data.LibraryRepository
+import com.jojo.tv.data.NetworkApi
 import com.jojo.tv.data.PairingRepository
 import com.jojo.tv.data.PairingStart
 import com.jojo.tv.data.PlaybackGrant
@@ -75,8 +77,9 @@ private val Magenta = Color(0xFFE72ABF)
 private val Cyan = Color(0xFF26D8E8)
 private val Muted = Color(0xFFB8B2C8)
 private val White = Color(0xFFF8F5FF)
+private val Gold = Color(0xFFE9C349)
 
-private enum class Destination { HOME, LIBRARY, STORE, WATCH, PAIR }
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, WATCH, PAIR }
 
 @Composable
 fun JojoTvApp() {
@@ -97,6 +100,11 @@ fun JojoTvApp() {
     var pairingLoading by remember { mutableStateOf(false) }
     var contentError by remember { mutableStateOf("") }
     var selectedCompany by remember { mutableStateOf("TODAS") }
+    var selectedYear by remember { mutableStateOf(0) }
+    var onlyPpv by remember { mutableStateOf(false) }
+    var companyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
+    var companyLoading by remember { mutableStateOf(false) }
+    var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var checkoutUrl by remember { mutableStateOf("") }
@@ -113,6 +121,25 @@ fun JojoTvApp() {
         if (active != null && active.sessionToken.length >= 40 && !device.isNullOrBlank()) {
             scope.launch { runCatching { repository.closePlayback(active.sessionToken, device) } }
         }
+    }
+
+    fun playEvent(event: LibraryEvent) {
+        if (event.publicPlaybackUrl.isBlank()) {
+            busyMessage = "Este show ainda não tem vídeo compatível com a TV."
+            return
+        }
+        playbackGrant = PlaybackGrant(title = event.title, type = event.publicPlaybackType, url = event.publicPlaybackUrl)
+        selectedEvent = null
+        busyMessage = ""
+    }
+
+    fun surprise(pool: List<LibraryEvent>) {
+        val options = pool.filter { it.publicPlaybackUrl.isNotBlank() }
+        if (options.isEmpty()) {
+            contentError = "Nenhum show com vídeo disponível para sortear agora."
+            return
+        }
+        playEvent(options.random())
     }
 
     fun startPairing() {
@@ -190,7 +217,26 @@ fun JojoTvApp() {
         }
     }
 
-    BackHandler(enabled = selectedEvent != null || selectedProduct != null || checkoutUrl.isNotBlank()) {
+    LaunchedEffect(selectedCompany) {
+        if (selectedCompany == "TODAS") {
+            companyEvents = emptyList()
+            companyLoading = false
+            return@LaunchedEffect
+        }
+        companyLoading = true
+        companyEvents = emptyList()
+        try {
+            companyEvents = repository.loadCompany(selectedCompany)
+        } catch (error: Exception) {
+            companyEvents = libraryEvents.filter { it.company == selectedCompany }
+            contentError = "Não foi possível carregar o acervo completo de $selectedCompany. ${error.message.orEmpty()}"
+        } finally {
+            companyLoading = false
+        }
+    }
+
+    BackHandler(enabled = selectedEvent != null || selectedProduct != null || checkoutUrl.isNotBlank() || showStoreQr) {
+        showStoreQr = false
         selectedEvent = null
         selectedProduct = null
         checkoutUrl = ""
@@ -205,6 +251,7 @@ fun JojoTvApp() {
                 destination = destination,
                 connected = !deviceToken.isNullOrBlank(),
                 onNavigate = { destination = it },
+                onSurprise = { surprise(libraryEvents.toList()) },
                 onConnect = {
                     if (!deviceToken.isNullOrBlank()) destination = Destination.WATCH
                     else { destination = Destination.PAIR; if (pairing == null) startPairing() }
@@ -225,20 +272,41 @@ fun JojoTvApp() {
                     products = ppvProducts,
                     error = contentError,
                     onOpenEvent = { selectedEvent = it },
+                    onPlay = { playEvent(it) },
                     onOpenProduct = { selectedProduct = it },
+                    onSurprise = { surprise(libraryEvents.toList()) },
+                    onShowNews = { destination = Destination.NEWS },
                     onShowLibrary = { destination = Destination.LIBRARY },
                     onShowStore = { destination = Destination.STORE },
+                    onOpenCompany = { company ->
+                        selectedCompany = company
+                        selectedYear = 0
+                        destination = Destination.LIBRARY
+                    },
+                )
+                Destination.NEWS -> NewsScreen(
+                    events = libraryEvents,
+                    onOpen = { selectedEvent = it },
+                    onSurprise = { surprise(libraryEvents.toList()) },
                 )
                 Destination.LIBRARY -> LibraryScreen(
-                    events = libraryEvents,
+                    allEvents = libraryEvents,
+                    companyEvents = companyEvents,
+                    loading = companyLoading,
                     selectedCompany = selectedCompany,
-                    onCompany = { selectedCompany = it },
+                    selectedYear = selectedYear,
+                    onlyPpv = onlyPpv,
+                    onCompany = { selectedCompany = it; selectedYear = 0 },
+                    onYear = { selectedYear = it },
+                    onTogglePpv = { onlyPpv = !onlyPpv },
                     onOpen = { selectedEvent = it },
+                    onSurprise = { pool -> surprise(pool) },
                 )
                 Destination.STORE -> StoreScreen(
                     products = ppvProducts,
                     connected = !deviceToken.isNullOrBlank(),
                     onOpen = { selectedProduct = it },
+                    onOpenStoreQr = { showStoreQr = true },
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts,
@@ -273,23 +341,7 @@ fun JojoTvApp() {
                 hasExternalSources = event.hasExternalSources,
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
-                onPlay = {
-                    if (event.publicPlaybackUrl.isNotBlank()) {
-                        playbackGrant = PlaybackGrant(
-                            title = event.title,
-                            type = event.publicPlaybackType,
-                            url = event.publicPlaybackUrl,
-                        )
-                        selectedEvent = null
-                        busyMessage = ""
-                    } else {
-                        busyMessage = if (event.hasExternalSources) {
-                            "Este show possui fonte cadastrada, mas o formato ou player ainda não está integrado à versão Android TV."
-                        } else {
-                            "O catálogo não informou uma fonte de vídeo reproduzível para este item."
-                        }
-                    }
-                },
+                onPlay = { playEvent(event) },
             )
         }
         selectedProduct?.let { product ->
@@ -316,6 +368,9 @@ fun JojoTvApp() {
                     }
                 },
             )
+        }
+        if (showStoreQr) {
+            StoreQrDialog(url = NetworkApi.PPV_API, onDismiss = { showStoreQr = false })
         }
         if (availableUpdate != null) {
             Dialog(onDismissRequest = { if (!updateBusy) availableUpdate = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -348,27 +403,35 @@ private fun TopBar(
     destination: Destination,
     connected: Boolean,
     onNavigate: (Destination) -> Unit,
+    onSurprise: () -> Unit,
     onConnect: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFF0E0D1A)).padding(horizontal = 42.dp, vertical = 16.dp),
+        Modifier.fillMaxWidth().background(Color(0xFF0E0D1A)).padding(horizontal = 32.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(Modifier.width(160.dp)) {
-            androidx.tv.material3.Text("JOJO", color = White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-            androidx.tv.material3.Text("TV", color = Magenta, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 5.sp)
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.width(96.dp)) {
+                androidx.tv.material3.Text("JOJO", color = White, fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                androidx.tv.material3.Text("TV", color = Magenta, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 5.sp)
+            }
+            listOf(
+                Destination.HOME to "INÍCIO",
+                Destination.NEWS to "NOVIDADES",
+                Destination.LIBRARY to "ACERVO",
+                Destination.STORE to "LOJA",
+                Destination.WATCH to "WATCH",
+            ).forEach { (item, label) ->
+                FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
+            }
         }
-        listOf(
-            Destination.HOME to "INÍCIO",
-            Destination.LIBRARY to "ACERVO",
-            Destination.STORE to "LOJA PPV",
-            Destination.WATCH to "JOJO WATCH",
-        ).forEach { (item, label) ->
-            FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
-        }
-        Spacer(Modifier.weight(1f))
-        FocusAction(if (connected) "CONTA CONECTADA" else "CONECTAR TV", selected = destination == Destination.PAIR, compact = true, accent = true, onClick = onConnect)
+        FocusAction("SURPREENDA-ME", compact = true, primary = true, onClick = onSurprise)
+        FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination == Destination.PAIR, compact = true, accent = true, onClick = onConnect)
     }
 }
 
@@ -378,50 +441,46 @@ private fun HomeScreen(
     products: List<PpvProduct>,
     error: String,
     onOpenEvent: (LibraryEvent) -> Unit,
+    onPlay: (LibraryEvent) -> Unit,
     onOpenProduct: (PpvProduct) -> Unit,
+    onSurprise: () -> Unit,
+    onShowNews: () -> Unit,
     onShowLibrary: () -> Unit,
     onShowStore: () -> Unit,
+    onOpenCompany: (String) -> Unit,
 ) {
-    LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 26.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(24.dp)).background(
-                Brush.horizontalGradient(listOf(Color(0xFF251133), Color(0xFF17162B), Color(0xFF0D2831)))
-            ).padding(30.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    androidx.tv.material3.Text("A SUA LUTA. A SUA TELA.", color = Cyan, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                    androidx.tv.material3.Text("JOJO TV", color = White, fontSize = 42.sp, fontWeight = FontWeight.Black)
-                    androidx.tv.material3.Text("Acervo de wrestling, eventos especiais e seus PPVs em um só lugar.", color = Muted, fontSize = 18.sp, maxLines = 2)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FocusAction("EXPLORAR ACERVO", accent = true, onClick = onShowLibrary)
-                        FocusAction("VER PPVs", onClick = onShowStore)
-                    }
-                }
-                Box(Modifier.width(190.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    androidx.tv.material3.Text("JOJO", color = Magenta, fontSize = 52.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
-                    androidx.tv.material3.Text("WATCH", Modifier.padding(top = 74.dp), color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
-                }
-            }
-        }
+    val featured = events.firstOrNull { it.isPpv && it.thumbnail.isNotBlank() }
+        ?: events.firstOrNull { it.thumbnail.isNotBlank() }
+        ?: events.firstOrNull()
+    val latestPpv = events.filter { it.isPpv }.take(15)
+    LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
+        item { HeroBanner(featured, onPlay, onOpenEvent, onSurprise) }
         if (error.isNotBlank()) item { StatusLine(error) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("ADICIONADOS AO ACERVO", "${events.size} eventos", onShowLibrary)
-                EventRail(events.take(18), onOpenEvent)
+                SectionHeader("NOVIDADES", "Últimos shows com vídeo", onShowNews)
+                EventRail(events.take(15), onOpenEvent)
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("PPV E EVENTOS ESPECIAIS", "${products.size} ofertas", onShowStore)
+                SectionHeader("PPVs E EVENTOS RECENTES", "${latestPpv.size} em destaque", onShowLibrary)
+                if (latestPpv.isEmpty()) EmptyRail("Carregando os PPVs do acervo…") else EventRail(latestPpv, onOpenEvent)
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionHeader("LOJA JOJO PPV", "Compre pelo celular", onShowStore)
                 if (products.isEmpty()) EmptyRail("As ofertas publicadas na JOJOVendas aparecerão aqui.")
                 else PpvRail(products.take(12), onOpenProduct)
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("COMPANHIAS", "Explore por catálogo", onShowLibrary)
+                SectionHeader("COMPANHIAS", "Escolha uma e navegue por ano", onShowLibrary)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(listOf("WWE", "AEW", "TNA", "NJPW", "WCW", "ECW", "ROH", "STARDOM")) { company ->
-                        FocusAction(company, compact = false, onClick = onShowLibrary)
+                    items(listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")) { company ->
+                        FocusAction(company, compact = false) { onOpenCompany(company) }
                     }
                 }
             }
@@ -430,22 +489,81 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun LibraryScreen(
-    events: List<LibraryEvent>,
-    selectedCompany: String,
-    onCompany: (String) -> Unit,
-    onOpen: (LibraryEvent) -> Unit,
+private fun HeroBanner(
+    event: LibraryEvent?,
+    onPlay: (LibraryEvent) -> Unit,
+    onDetails: (LibraryEvent) -> Unit,
+    onSurprise: () -> Unit,
 ) {
-    val companies = listOf("TODAS", "WWE", "AEW", "TNA", "NJPW", "WCW", "ECW", "ROH", "STARDOM")
-    val filtered = if (selectedCompany == "TODAS") events else events.filter { it.company == selectedCompany }
-    Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        androidx.tv.material3.Text("ACERVO COMPLETO", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(companies) { company -> FocusAction(company, selected = selectedCompany == company, compact = true) { onCompany(company) } }
+    Box(Modifier.fillMaxWidth().height(290.dp).clip(RoundedCornerShape(24.dp)).background(Panel)) {
+        if (event != null && event.thumbnail.isNotBlank()) {
+            AsyncImage(event.thumbnail, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        androidx.tv.material3.Text("${filtered.size} eventos", color = Muted, fontSize = 15.sp)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
-            items(filtered.chunked(4)) { row ->
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(listOf(Color(0xFA080812), Color(0xD9080812), Color(0x40080812)))
+            )
+        )
+        Column(
+            Modifier.align(Alignment.CenterStart).fillMaxWidth(0.62f).padding(start = 34.dp, top = 24.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (event == null) {
+                androidx.tv.material3.Text("JOJO TV", color = White, fontSize = 40.sp, fontWeight = FontWeight.Black)
+                androidx.tv.material3.Text("Carregando o acervo com vídeo…", color = Muted, fontSize = 18.sp)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Tag("DESTAQUE DO ARQUIVO", Gold)
+                    Tag(event.company, White)
+                }
+                androidx.tv.material3.Text(event.title, color = White, fontSize = 36.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                androidx.tv.material3.Text(
+                    listOf(if (event.isPpv) "PPV" else event.show, formatDuration(event.durationSeconds), event.date)
+                        .filter(String::isNotBlank).joinToString("  •  "),
+                    color = Muted, fontSize = 15.sp,
+                )
+                if (event.description.isNotBlank()) {
+                    androidx.tv.material3.Text(event.description, color = Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (event != null) {
+                    FocusAction("ASSISTIR AGORA", primary = true) { onPlay(event) }
+                    FocusAction("VER DETALHES") { onDetails(event) }
+                }
+                FocusAction("SURPREENDA-ME", onClick = onSurprise)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tag(text: String, color: Color) {
+    androidx.tv.material3.Text(
+        text,
+        color = color,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.sp,
+        modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(Color(0x33FFFFFF)).padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun NewsScreen(events: List<LibraryEvent>, onOpen: (LibraryEvent) -> Unit, onSurprise: () -> Unit) {
+    val latest = events.take(24)
+    Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                androidx.tv.material3.Text("NOVIDADES", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text("Os últimos shows adicionados ao acervo, sempre com vídeo.", color = Muted, fontSize = 15.sp)
+            }
+            FocusAction("SURPREENDA-ME", primary = true, onClick = onSurprise)
+        }
+        if (latest.isEmpty()) EmptyRail("Carregando as novidades…")
+        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
+            items(latest.chunked(4)) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
                     repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -456,17 +574,106 @@ private fun LibraryScreen(
 }
 
 @Composable
-private fun StoreScreen(products: List<PpvProduct>, connected: Boolean, onOpen: (PpvProduct) -> Unit) {
+private fun LibraryScreen(
+    allEvents: List<LibraryEvent>,
+    companyEvents: List<LibraryEvent>,
+    loading: Boolean,
+    selectedCompany: String,
+    selectedYear: Int,
+    onlyPpv: Boolean,
+    onCompany: (String) -> Unit,
+    onYear: (Int) -> Unit,
+    onTogglePpv: () -> Unit,
+    onOpen: (LibraryEvent) -> Unit,
+    onSurprise: (List<LibraryEvent>) -> Unit,
+) {
+    val companies = listOf("TODAS", "WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
+    val base = remember(selectedCompany, companyEvents, allEvents.size) {
+        if (selectedCompany == "TODAS") allEvents.toList() else companyEvents
+    }
+    val years = remember(base) { base.map { it.year }.filter { it > 0 }.distinct().sortedDescending() }
+    val filtered = remember(base, onlyPpv, selectedYear) {
+        base.filter { (!onlyPpv || it.isPpv) && (selectedYear == 0 || it.year == selectedYear) }
+    }
+    val rows = remember(filtered) { filtered.chunked(4) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                androidx.tv.material3.Text("ACERVO", color = White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(
+                    if (loading) "Carregando $selectedCompany…" else "${filtered.size} eventos  •  somente com vídeo",
+                    color = Muted, fontSize = 14.sp,
+                )
+            }
+            FocusAction(if (onlyPpv) "SOMENTE PPVs: LIGADO" else "SOMENTE PPVs: DESLIGADO", selected = onlyPpv, compact = true, onClick = onTogglePpv)
+            FocusAction("SURPREENDA-ME", primary = true, compact = true) { onSurprise(filtered) }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(companies) { company -> FocusAction(company, selected = selectedCompany == company, compact = true) { onCompany(company) } }
+        }
+        if (years.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(0) + years) { year ->
+                    FocusAction(if (year == 0) "TODOS OS ANOS" else year.toString(), selected = selectedYear == year, compact = true) { onYear(year) }
+                }
+            }
+        }
+        when {
+            loading -> EmptyRail("Carregando o acervo completo de $selectedCompany… pode levar alguns segundos.")
+            filtered.isEmpty() -> EmptyRail("Nenhum show com vídeo para esse filtro.")
+            else -> LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
+                items(rows) { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreScreen(products: List<PpvProduct>, connected: Boolean, onOpen: (PpvProduct) -> Unit, onOpenStoreQr: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        androidx.tv.material3.Text("LOJA JOJO PPV", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-        androidx.tv.material3.Text(if (connected) "Escolha um evento e conclua a compra pelo celular." else "Conecte sua conta para vincular as compras à JOJO Library.", color = Muted, fontSize = 16.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                androidx.tv.material3.Text("LOJA JOJO PPV", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(if (connected) "Escolha um evento e conclua a compra pelo celular." else "Conecte sua conta para vincular as compras à JOJO Library.", color = Muted, fontSize = 16.sp)
+            }
+            FocusAction("ABRIR LOJA NO CELULAR", primary = true, onClick = onOpenStoreQr)
+        }
         if (products.isEmpty()) EmptyRail("Nenhuma oferta foi retornada pela JOJOVendas.")
-        else LazyColumn(verticalArrangement = Arrangement.spacedBy(15.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
+        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(15.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
             items(products.chunked(3)) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     row.forEach { product -> ProductCard(product, Modifier.weight(1f), onOpen) }
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreQrDialog(url: String, onDismiss: () -> Unit) {
+    ModalScrim(onDismiss) {
+        Row(
+            Modifier.fillMaxWidth(0.7f).clip(RoundedCornerShape(24.dp)).background(Panel).padding(30.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(30.dp),
+        ) {
+            val qr = remember(url) { createQr(url) }
+            Box(Modifier.size(230.dp).clip(RoundedCornerShape(18.dp)).background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
+                if (qr != null) Image(qr.asImageBitmap(), contentDescription = "QR Code da loja JOJOVendas", modifier = Modifier.fillMaxSize())
+                else androidx.tv.material3.Text("QR indisponível", color = Ink)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.tv.material3.Text("LOJA JOJOVENDAS", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                androidx.tv.material3.Text("Compre pelo celular", color = White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text("Abra a câmera do celular e leia o QR Code. A compra é feita na loja, com pagamento seguro. Depois do pagamento, o PPV aparece na aba WATCH desta TV.", color = Muted, fontSize = 15.sp)
+                androidx.tv.material3.Text(url.removePrefix("https://"), color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                FocusAction("FECHAR", primary = true, onClick = onDismiss)
             }
         }
     }
@@ -642,10 +849,12 @@ private fun FocusAction(
     selected: Boolean = false,
     compact: Boolean = false,
     accent: Boolean = false,
+    primary: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val bg = when {
+        primary -> if (focused) Color(0xFFFFE089) else Gold
         focused || selected -> Magenta
         accent -> Color(0xFF6D1A69)
         else -> Panel2
@@ -660,7 +869,7 @@ private fun FocusAction(
             .padding(horizontal = if (compact) 15.dp else 21.dp, vertical = if (compact) 10.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        androidx.tv.material3.Text(label, color = White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
+        androidx.tv.material3.Text(label, color = if (primary) Ink else White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
     }
 }
 
@@ -713,5 +922,13 @@ private fun createQr(value: String): Bitmap? = runCatching {
         setPixels(pixels, 0, matrix.width, 0, 0, matrix.width, matrix.height)
     }
 }.getOrNull()
+
+private fun formatDuration(seconds: Double): String {
+    if (seconds <= 0.0) return ""
+    val total = seconds.toLong()
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    return if (hours > 0) "${hours}h ${minutes.toString().padStart(2, '0')}m" else "${minutes}m"
+}
 
 private fun formatMoney(cents: Long): String = NumberFormat.getCurrencyInstance(Locale("pt", "BR")).format(cents / 100.0)
