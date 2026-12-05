@@ -2076,7 +2076,12 @@ private fun LiveScreen(
         .filter { it.isTodayOrActive(nowMillis) }
         .distinctBy { event ->
             val title = normalizeArtworkTitle(event.title).removePrefix("aew").removePrefix("roh")
-            "${event.company}|${event.date.take(10)}|$title"
+            val canonical = when {
+                title.contains("collision") -> "collision"
+                title.contains("dynamite") -> "dynamite"
+                else -> title
+            }
+            "${event.company}|${event.date.take(10)}|$canonical"
         }
         .filterNot { scheduled ->
             entries.any { entry ->
