@@ -959,6 +959,7 @@ fun JojoTvApp() {
                     refreshing = publicRefreshing,
                     refreshMessage = contentError,
                     catalogRevision = catalogRevision,
+                    withCard = ::eventWithPpvCard,
                     onRefresh = ::refreshPublicContent,
                     onOpen = { selectedEvent = it },
                     onOpenSchedule = { selectedScheduleEvent = it },
@@ -1065,7 +1066,7 @@ fun JojoTvApp() {
                     (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title))
             }
             EventDetail(
-                event = event,
+                event = eventWithPpvCard(event),
                 hasPpvOffer = hasPpvOffer,
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
@@ -1482,6 +1483,7 @@ private fun NewsScreen(
     refreshing: Boolean,
     refreshMessage: String,
     catalogRevision: Int,
+    withCard: (LibraryEvent) -> LibraryEvent,
     onRefresh: () -> Unit,
     onOpen: (LibraryEvent) -> Unit,
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
@@ -1490,8 +1492,9 @@ private fun NewsScreen(
 ) {
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
-    val recentEvents = remember(events.size, catalogRevision) {
-        events.asSequence()
+    val enrichedEvents = remember(events.size, catalogRevision) { events.map(withCard) }
+    val recentEvents = remember(enrichedEvents, catalogRevision) {
+        enrichedEvents.asSequence()
             .filter(::isDisplayableEventTitle)
             .filter { event ->
                 event.thumbnail.isNotBlank() &&
@@ -2393,11 +2396,7 @@ private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: L
     val compact = total > 1
     val accent = if (entry.onAir) Color(0xFFFF365D) else Gold
     val schedule = formatEventSchedule(product.eventStartsAt.ifBlank { product.eventDate }, product.eventTime, nowMillis)
-    val startRaw = product.eventStartsAt.ifBlank {
-        product.eventDate.take(10) + product.eventTime.takeIf { it.isNotBlank() }?.let { "T${it.take(5)}:00" }.orEmpty()
-    }
-    val eventStart = parsePpvTimestamp(startRaw)
-    val canWatchNow = entry.owned && (product.liveNow || (eventStart != null && nowMillis >= eventStart))
+    val canWatchNow = entry.owned && ppvCanWatchNow(product, nowMillis)
     Box(
         Modifier.fillMaxWidth().height(if (compact) 120.dp else 158.dp).clip(RoundedCornerShape(20.dp))
             .background(Brush.horizontalGradient(listOf(if (entry.onAir) Color(0xFF5B102A) else Color(0xFF3A2C12), Color(0xFF35113C), Color(0xFF1B1530))))
@@ -2887,13 +2886,7 @@ private fun ProductDetail(
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FocusAction("VER CARD", accent = true, onClick = onViewCard)
-                    val eventStartRaw = product.eventStartsAt.ifBlank { product.eventDate.take(10) + product.eventTime.takeIf { it.isNotBlank() }?.let { "T${it.take(5)}:00" }.orEmpty() }
-                val eventStart = parsePpvTimestamp(eventStartRaw)
-                val eventEnd = parsePpvTimestamp(product.eventEndsAt)
-                val canWatchNow = owned && (
-                    product.isLiveAt(nowMillis) ||
-                        (eventStart != null && nowMillis >= eventStart && (eventEnd == null || nowMillis <= eventEnd))
-                    )
+                    val canWatchNow = owned && ppvCanWatchNow(product, nowMillis)
                 if (canWatchNow) FocusAction("ASSISTIR AGORA", primary = true, onClick = onPlayOwned)
                 else if (!owned) FocusAction(if (connected) "COMPRAR PELO CELULAR" else "CONECTAR TV PARA COMPRAR", primary = true, onClick = onBuy)
                 else androidx.tv.material3.Text("A transmissão ainda não começou. ${schedule.countdown}", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -3291,6 +3284,20 @@ private fun scheduleCountdown(remainingMillis: Long): String {
         hours > 0 -> "Faltam ${hours}h ${minutes}min"
         else -> "Faltam ${minutes}min ${seconds}s"
     }
+}
+
+private fun ppvCanWatchNow(product: PpvProduct, nowMillis: Long): Boolean {
+    if (product.liveNow) return true
+    val startRaw = product.eventStartsAt.ifBlank {
+        val day = product.eventDate.take(10)
+        val clock = product.eventTime.trim().take(5)
+        if (day.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && clock.matches(Regex("\\d{2}:\\d{2}"))) {
+            "\${day}T\${clock}:00"
+        } else if (product.eventDate.contains('T')) product.eventDate else ""
+    }
+    val start = parsePpvTimestamp(startRaw) ?: return false
+    val end = parsePpvTimestamp(product.eventEndsAt) ?: (start + 4L * 60L * 60L * 1000L)
+    return nowMillis in start..end
 }
 
 private fun isDisplayableEventTitle(event: LibraryEvent): Boolean {
