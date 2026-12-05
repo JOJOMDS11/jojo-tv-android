@@ -28,6 +28,7 @@ class NetworkApi {
         url: String,
         bearer: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        timeoutSeconds: Long? = null,
     ): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
             .header("Accept", "application/json")
@@ -36,7 +37,7 @@ class NetworkApi {
         extraHeaders.forEach { (name, value) ->
             if (name.isNotBlank() && value.isNotBlank()) builder.header(name, value)
         }
-        execute(builder.build())
+        execute(builder.build(), timeoutSeconds)
     }
 
     suspend fun post(url: String, json: JSONObject, bearer: String? = null): JSONObject = withContext(Dispatchers.IO) {
@@ -61,8 +62,12 @@ class NetworkApi {
         }
     }
 
-    private fun execute(request: Request): JSONObject {
-        client.newCall(request).execute().use { response ->
+    private fun execute(request: Request, timeoutSeconds: Long? = null): JSONObject {
+        val call = client.newCall(request)
+        if (timeoutSeconds != null && timeoutSeconds > 0L) {
+            call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+        }
+        call.execute().use { response ->
             val raw = response.body?.string().orEmpty()
             val data = try {
                 if (raw.trimStart().startsWith("[")) JSONObject().put("events", JSONArray(raw))

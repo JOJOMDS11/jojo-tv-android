@@ -9,12 +9,27 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     /** Fontes do updates.json, sem presumir que todos os vídeos estejam no Bilibili. */
     private class SourceCatalogue(
         val byId: Map<String, List<LibraryVideoSource>>,
+        val byIdentity: Map<String, List<LibraryVideoSource>>,
+        val approvedById: Map<String, List<LibraryVideoSource>>,
+        val approvedByIdentity: Map<String, List<LibraryVideoSource>>,
+        val manualAddedById: Map<String, List<LibraryVideoSource>>,
+        val manualAddedByIdentity: Map<String, List<LibraryVideoSource>>,
+        val removedById: Map<String, Set<String>>,
+        val removedByIdentity: Map<String, Set<String>>,
         val extras: List<LibraryEvent>,
     )
 
     private suspend fun loadSourceCatalogue(): SourceCatalogue {
         sourceCache?.let { return it }
         val byId = mutableMapOf<String, List<LibraryVideoSource>>()
+        val byIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
+        val approvedById = mutableMapOf<String, List<LibraryVideoSource>>()
+        val approvedByIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
+        val manualAddedById = mutableMapOf<String, List<LibraryVideoSource>>()
+        val manualAddedByIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
+        val removedById = mutableMapOf<String, Set<String>>()
+        val removedByIdentity = mutableMapOf<String, Set<String>>()
+        val identityById = mutableMapOf<String, String>()
         val extras = mutableListOf<LibraryEvent>()
         var complete = true
         try {
@@ -28,7 +43,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 if (id.isBlank() || company.isBlank() || title.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) continue
                 if (row.optBoolean("provisional", false)) continue
                 val sources = parseVideoSources(row.optJSONArray("sources"))
-                if (sources.isNotEmpty()) byId[id] = sources
+                if (sources.isNotEmpty()) {
+                    byId[id] = (byId[id].orEmpty() + sources).distinctBy { it.url }
+                    sourceIdentity(company, date, title)?.let { key ->
+                        byIdentity[key] = (byIdentity[key].orEmpty() + sources).distinctBy { it.url }
+                    }
+                }
                 toEvent(company, row, index, requirePublicVideo = false)?.let(extras::add)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -37,22 +57,164 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             complete = false
         }
         try {
-            // Edições manuais também podem adicionar qualquer fonte suportada, não apenas Bilibili.
-            val edits = api.get("${NetworkApi.LIBRARY_BASE}/config/event_edits.json").optJSONObject("events")
+            // Edições manuais: remoções ocultam fontes herdadas/aprovadas; "added" volta a incluí-las.
+            val editRoot = api.get("${NetworkApi.LIBRARY_BASE}/config/event_edits.json")
+            val edits = editRoot.optJSONObject("events")
+            val manualEvents = editRoot.optJSONObject("manualEvents")
+            if (manualEvents != null) {
+                val manualKeys = manualEvents.keys()
+                while (manualKeys.hasNext()) {
+                    val id = manualKeys.next()
+                    val row = manualEvents.optJSONObject(id) ?: continue
+                    val company = row.optString("company").trim()
+                    val date = row.optString("date").take(10)
+                    val title = row.optString("title").ifBlank { row.optString("show") }.trim()
+                    val identity = sourceIdentity(company, date, title)
+                    if (identity != null) identityById[row.optString("id").ifBlank { id }] = identity
+                }
+            }
             if (edits != null) {
                 val keys = edits.keys()
                 while (keys.hasNext()) {
                     val id = keys.next()
-                    val added = parseVideoSources(edits.optJSONObject(id)?.optJSONArray("added"))
-                    if (added.isNotEmpty()) byId[id] = (byId[id].orEmpty() + added).distinctBy { it.url }
+                    val edit = edits.optJSONObject(id) ?: continue
+                    val added = parseVideoSources(edit.optJSONArray("added"))
+                    val removed = edit.optJSONArray("removed")
+                    val removedKeys = buildSet {
+                        if (removed != null) for (i in 0 until removed.length()) {
+                            val key = removed.optString(i).trim()
+                            if (key.matches(Regex("[a-z]+\\|[^\\x00-\\x1f]{1,650}"))) add(key)
+                        }
+                    }
+                    if (removedKeys.isNotEmpty()) {
+                        removedById[id] = removedKeys
+                        sourceIdentityFromEditId(id)?.let { key -> removedByIdentity[key] = removedKeys }
+                    }
+                    if (added.isNotEmpty()) {
+                        manualAddedById[id] = (manualAddedById[id].orEmpty() + added).distinctBy { it.url }
+                        sourceIdentityFromEditId(id)?.let { key ->
+                            manualAddedByIdentity[key] = (manualAddedByIdentity[key].orEmpty() + added).distinctBy { it.url }
+                        }
+                    }
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) { /* arquivo opcional */ }
-        val result = SourceCatalogue(byId, extras)
+
+        // A lista pública da Oracle contém somente IDs aprovados; nenhuma sessão ou credencial.
+        // O host HTTPS vem do monitor_api.json publicado junto ao feed, não é configurado no app.
+        try {
+            val config = api.get(
+                "${NetworkApi.LIBRARY_BASE}/config/monitor_api.json?tv_refresh=${System.currentTimeMillis()}",
+                timeoutSeconds = 8L,
+            )
+            val apiBase = httpsOnly(config.optString("apiBase")).trimEnd('/')
+            val apiUri = runCatching { java.net.URI(apiBase) }.getOrNull()
+            val apiHost = apiUri?.host?.lowercase().orEmpty()
+            if (apiUri?.scheme == "https" && apiUri.rawUserInfo == null &&
+                apiUri.rawQuery == null && apiUri.rawFragment == null &&
+                apiUri.rawPath.orEmpty().isEmpty() && apiHost.endsWith(".ts.net")) {
+                val rows = api.get("$apiBase/api/jojo-monitor/approved", timeoutSeconds = 7L).optJSONArray("approved")
+                if (rows != null) for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val eventId = row.optString("eventId").trim()
+                    val platform = row.optString("platform").trim().lowercase()
+                    if (eventId.isBlank()) continue
+                    val normalized = JSONObject()
+                        .put("type", platform)
+                        .put("videoId", row.optString("videoId"))
+                        .put("url", row.optString("url"))
+                        .put("label", "AutoMatch · aprovado na Oracle")
+                    val thumb = httpsOnly(row.optString("thumbnailUrl"))
+                    if (thumb.isNotBlank()) normalized.put("thumbnailUrl", thumb)
+                    val source = parseVideoSources(org.json.JSONArray().put(normalized)).firstOrNull() ?: continue
+                    approvedById[eventId] = (approvedById[eventId].orEmpty() + source).distinctBy { it.url }
+                    (identityById[eventId] ?: sourceIdentityFromEditId(eventId))?.let { key ->
+                        approvedByIdentity[key] = (approvedByIdentity[key].orEmpty() + source).distinctBy { it.url }
+                    }
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Indisponibilidade da Oracle não bloqueia o catálogo público.
+        }
+
+        val result = SourceCatalogue(
+            byId, byIdentity, approvedById, approvedByIdentity,
+            manualAddedById, manualAddedByIdentity, removedById, removedByIdentity, extras,
+        )
         if (complete) sourceCache = result
         return result
+    }
+
+    /**
+     * Os IDs de evento da Biblioteca, do feed Oracle e de event_edits.json nem sempre
+     * usam a mesma convenção. Mantém o ID exato como primeira opção e também cria uma
+     * identidade estável por companhia/data/título para anexar fontes manuais aprovadas.
+     */
+    private fun sourceIdentity(company: String, date: String, title: String): String? {
+        val day = date.trim().take(10)
+        if (!day.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) || company.isBlank() || title.isBlank()) return null
+        val companyKey = company.lowercase().trim()
+        val companyTitle = companyKey.replace(Regex("[^a-z0-9]+"), "")
+        var titleKey = title.lowercase()
+            .replace(Regex("\\b(?:19|20)\\d{2}\\b"), " ")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() && it !in setOf("official", "reference", "auto", "ppv") }
+            .joinToString("")
+        if (companyTitle.isNotBlank() && titleKey.startsWith(companyTitle) && titleKey.length > companyTitle.length) {
+            titleKey = titleKey.removePrefix(companyTitle)
+        }
+        if (titleKey.isBlank()) return null
+        return "$companyKey|$day|$titleKey"
+    }
+
+    private fun sourceIdentityFromEditId(id: String): String? {
+        val parts = id.split(':').filter(String::isNotBlank)
+        val companies = setOf("wwe", "wcw", "ecw", "tna", "roh", "njpw", "nxt", "aew", "lucha", "stardom")
+        val companyIndex = parts.indexOfFirst { it.lowercase() in companies }
+        if (companyIndex < 0 || parts.size <= companyIndex + 2) return null
+        val company = parts[companyIndex].lowercase()
+        val date = parts[companyIndex + 1]
+        val titleSlug = parts.drop(companyIndex + 2).joinToString(" ")
+        return sourceIdentity(company, date, titleSlug)
+    }
+
+    private fun sourcesForEvent(event: LibraryEvent, catalogue: SourceCatalogue): List<LibraryVideoSource> {
+        val identity = sourceIdentity(event.company, event.date, event.title)
+        val identitySources = identity?.let { catalogue.byIdentity[it].orEmpty() }.orEmpty()
+        val identityApproved = identity?.let { catalogue.approvedByIdentity[it].orEmpty() }.orEmpty()
+        val identityAdded = identity?.let { catalogue.manualAddedByIdentity[it].orEmpty() }.orEmpty()
+        val removed = catalogue.removedById[event.id].orEmpty() +
+            identity?.let { catalogue.removedByIdentity[it].orEmpty() }.orEmpty()
+        fun key(source: LibraryVideoSource): String {
+            val host = runCatching { java.net.URI(source.url).host?.lowercase().orEmpty() }.getOrDefault("")
+            val videoId = when (source.provider) {
+                "okru" -> Regex("/video(?:embed)?/([0-9]{8,20})").find(runCatching { java.net.URI(source.url).path.orEmpty() }.getOrDefault(""))?.groupValues?.getOrNull(1).orEmpty()
+                "bilibili" -> Regex("/video/([0-9]{8,20})").find(runCatching { java.net.URI(source.url).path.orEmpty() }.getOrDefault(""))?.groupValues?.getOrNull(1).orEmpty()
+                "archive" -> source.url
+                else -> source.id
+            }
+            return "${source.provider}|${videoId.ifBlank { host }}"
+        }
+        val inherited = (event.sources + catalogue.byId[event.id].orEmpty() + identitySources +
+            catalogue.approvedById[event.id].orEmpty() + identityApproved)
+            .filterNot { key(it) in removed }
+        // Como no editor do site, fontes manualmente adicionadas vêm por último e prevalecem.
+        return (inherited + catalogue.manualAddedById[event.id].orEmpty() + identityAdded)
+            .distinctBy { it.url }
+    }
+
+    private fun enrichEventSources(event: LibraryEvent, catalogue: SourceCatalogue): LibraryEvent {
+        val sources = sourcesForEvent(event, catalogue)
+        return event.copy(
+            sources = sources,
+            hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
+            bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
+        )
     }
 
     private fun mergeFeedEvent(primary: LibraryEvent, extra: LibraryEvent): LibraryEvent {
@@ -117,18 +279,15 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
         val enriched = results.map { event ->
-            val sources = (event.sources + feed.byId[event.id].orEmpty()).distinctBy { it.url }
-            event.copy(
-                sources = sources,
-                hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
-                bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
+            enrichEventSources(event, feed).copy(
+                addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis,
             )
         }.toMutableList()
         val indexByKey = enriched.indices.associateBy { index ->
             val event = enriched[index]
             "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
         }.toMutableMap()
-        feed.extras.forEach { extra ->
+        feed.extras.map { enrichEventSources(it, feed) }.forEach { extra ->
             val key = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
             val existingIndex = indexByKey[key]
             if (existingIndex != null) {
@@ -265,19 +424,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             results
         }
         val feed = loadSourceCatalogue()
-        val enriched = events.map { event ->
-            val sources = (event.sources + feed.byId[event.id].orEmpty()).distinctBy { it.url }
-            event.copy(
-                sources = sources,
-                hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
-                bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
-            )
-        }.toMutableList()
+        val enriched = events.map { event -> enrichEventSources(event, feed) }.toMutableList()
         val indexByKey = enriched.indices.associateBy { index ->
             val event = enriched[index]
             "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
         }.toMutableMap()
-        feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }.forEach { extra ->
+        feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }
+            .map { enrichEventSources(it, feed) }.forEach { extra ->
             val eventKey = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
             val existingIndex = indexByKey[eventKey]
             if (existingIndex != null) {
@@ -583,7 +736,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         )
         for (index in 0 until rows.length()) {
             val item = rows.optJSONObject(index) ?: continue
-            val rawType = firstNonBlank(item, "type", "provider", "source_type").lowercase()
+            val rawType = firstNonBlank(item, "type", "provider", "source_type", "platform").lowercase()
             val provider = when (rawType) {
                 "ok", "ok.ru", "odnoklassniki", "okru" -> "okru"
                 "bili", "bilibili.tv", "bilibili" -> "bilibili"
