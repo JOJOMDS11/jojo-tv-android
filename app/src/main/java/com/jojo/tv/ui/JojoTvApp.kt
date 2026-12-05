@@ -219,6 +219,7 @@ fun JojoTvApp() {
         )
     }
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var catalogRevision by remember { mutableStateOf(0) }
     var continueWatchingEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var continueWatchingPosition by remember { mutableStateOf(0L) }
 
@@ -362,7 +363,7 @@ fun JojoTvApp() {
             product.isOnAirOrToday(nowMillis) ||
                 (owned && product.watchEnabled && product.eventDayKey().isBlank() && !product.hasEndedAt(nowMillis))
         }
-        .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis) || product.watchEnabled) }
+        .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis)) }
         .sortedByDescending { it.onAir }
     val todaySchedule = liveScheduleEvents.filter { it.isTodayOrActive(nowMillis) }
     // O número sinaliza shows programados para hoje, mesmo antes do horário da transmissão.
@@ -446,6 +447,7 @@ fun JojoTvApp() {
                 companyEvents = emptyList()
                 fullCatalog = emptyList()
                 fullCatalogDone = false
+                catalogRevision += 1
                 contentError = if (problems.isEmpty()) {
                     "Acervo e programação atualizados. ${libraryEvents.size} novidades com vídeo · ${liveScheduleEvents.size} eventos na agenda."
                 } else {
@@ -950,7 +952,7 @@ fun JojoTvApp() {
                     },
                 )
                 Destination.NEWS -> NewsScreen(
-                    events = libraryEvents,
+                    events = libraryEvents.toList(),
                     scheduleEvents = liveScheduleEvents.toList(),
                     nowMillis = nowMillis,
                     refreshing = publicRefreshing,
@@ -1006,7 +1008,7 @@ fun JojoTvApp() {
                 )
                 Destination.EXPLORE -> {
                     // Lista estável: não refaz a união de milhares de eventos a cada recomposição.
-                    val exploreEvents = remember(libraryEvents.size, companyEvents.size, fullCatalog.size, scheduleLookupEvents.size) {
+                    val exploreEvents = remember(libraryEvents.size, companyEvents.size, fullCatalog.size, scheduleLookupEvents.size, catalogRevision) {
                         (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
                             .distinctBy { "${it.company}|${it.id}" }
                     }
@@ -1686,8 +1688,7 @@ private fun CommunityScreen(
     var area by remember { mutableStateOf(0) }
     var selectedWrestler by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
     // A chave não depende da identidade da lista: só refaz o índice quando o conteúdo realmente muda.
-    val signature = events.size * 31 + events.count { it.fightCard.isNotEmpty() } * 7 + products.size * 13 +
-        products.sumOf { it.fightCard.size }
+    val signature = remember(events, products) { 31 * events.hashCode() + products.hashCode() }
     val index by produceState(ExploreIndex(), signature) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(events, products, withCard) }
     }
@@ -2872,7 +2873,11 @@ private fun ProductDetail(
                     FocusAction("VER CARD", accent = true, onClick = onViewCard)
                     val eventStartRaw = product.eventStartsAt.ifBlank { product.eventDate.take(10) + product.eventTime.takeIf { it.isNotBlank() }?.let { "T${it.take(5)}:00" }.orEmpty() }
                 val eventStart = parsePpvTimestamp(eventStartRaw)
-                val canWatchNow = owned && (product.isLiveAt(nowMillis) || (eventStart != null && nowMillis >= eventStart))
+                val eventEnd = parsePpvTimestamp(product.eventEndsAt)
+                val canWatchNow = owned && (
+                    product.isLiveAt(nowMillis) ||
+                        (eventStart != null && nowMillis >= eventStart && (eventEnd == null || nowMillis <= eventEnd))
+                    )
                 if (canWatchNow) FocusAction("ASSISTIR AGORA", primary = true, onClick = onPlayOwned)
                 else if (!owned) FocusAction(if (connected) "COMPRAR PELO CELULAR" else "CONECTAR TV PARA COMPRAR", primary = true, onClick = onBuy)
                 else androidx.tv.material3.Text("A transmissão ainda não começou. ${schedule.countdown}", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.Bold)
