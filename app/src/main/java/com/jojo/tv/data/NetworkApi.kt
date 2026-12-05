@@ -51,6 +51,7 @@ class NetworkApi {
     suspend fun <T> streamJson(url: String, block: (android.util.JsonReader) -> T): T = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).get()
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-store")
             .build()
         streamClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw ApiException(response.code, "Erro HTTP ${response.code}")
