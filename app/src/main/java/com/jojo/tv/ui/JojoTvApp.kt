@@ -1070,7 +1070,7 @@ fun JojoTvApp() {
                 hasPpvOffer = hasPpvOffer,
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
-                onViewCard = { selectedCardEvent = event },
+                onViewCard = { selectedCardEvent = eventWithPpvCard(event) },
                 onOpenPpv = {
                     val match = ppvProducts.firstOrNull { candidate ->
                         (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) ||
