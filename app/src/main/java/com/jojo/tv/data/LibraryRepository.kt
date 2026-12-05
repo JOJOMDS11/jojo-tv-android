@@ -179,7 +179,6 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             val root = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_schedule=${System.currentTimeMillis()}")
             val rows = root.optJSONArray("events")
             if (rows != null) {
-                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
                 val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
                     .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
                 val horizon = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
@@ -603,7 +602,9 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 "bilibili" -> {
                     val single = org.json.JSONArray().put(item)
                     url = BilibiliLinks.fromSources(single).ifBlank {
-                        httpsOnly(rawUrl).takeIf { runCatching { java.net.URI(it).host?.lowercase() }.getOrNull() in knownHosts.getValue("bilibili") }.orEmpty()
+                        httpsOnly(rawUrl).takeIf {
+                            runCatching { java.net.URI(it).host?.lowercase().orEmpty() }.getOrDefault("") in knownHosts.getValue("bilibili")
+                        }.orEmpty()
                     }
                     allowedHosts = knownHosts.getValue("bilibili")
                 }
