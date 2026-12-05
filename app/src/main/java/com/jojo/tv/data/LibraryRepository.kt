@@ -387,8 +387,35 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             // A falha do feed não apaga a programação carregada no arquivo principal.
         }
 
+        // A agenda própria da Stardom é publicada no catálogo da companhia, não em updates.json.
+        // Lemos a lista de episódios diretamente para que shows futuros sem vídeo/capa/horário
+        // também façam parte da programação da TV.
+        try {
+            val root = api.get("${NetworkApi.LIBRARY_BASE}/stardom.json?tv_schedule=${System.currentTimeMillis()}")
+            val rows = root.optJSONObject("catalogue")?.optJSONArray("episodes")
+                ?: root.optJSONArray("events")
+            if (rows != null) {
+                val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                    .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val date = firstNonBlank(row, "date", "event_date").take(10)
+                    // Mantém todos os eventos futuros (sem horizonte artificial) e a semana recente.
+                    if (date < cutoff) continue
+                    if (!row.optString("company").equals("stardom", true)) continue
+                    add(row, index, "stardom")
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A falha do catálogo Stardom não apaga a programação já carregada das outras fontes.
+        }
+
         return merged.values.sortedWith(
-            compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title }
+            compareBy<ScheduledLiveEvent> { it.date.take(10) }
+                .thenBy { it.startsAt.ifBlank { it.localStart } }
+                .thenBy { it.title }
         )
     }
 
