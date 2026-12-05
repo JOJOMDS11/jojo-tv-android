@@ -306,9 +306,19 @@ fun JojoTvApp() {
 
     // A large part of the PPV feed has poster_url empty. Reuse the matching
     // public-library event thumbnail so those offers still have real artwork.
+    val ppvCardCandidates = remember(
+        ownedProducts.size,
+        ppvProducts.size,
+        ownedProducts.sumOf { it.fightCard.size },
+        ppvProducts.sumOf { it.fightCard.size },
+        catalogRevision,
+    ) {
+        (ownedProducts.toList() + ppvProducts.toList()).groupBy { it.company.lowercase(Locale.ROOT) }
+    }
+
     fun eventWithPpvCard(event: LibraryEvent): LibraryEvent {
         if (event.fightCard.isNotEmpty()) return event
-        val matchingProduct = (ownedProducts.toList() + ppvProducts.toList()).firstOrNull { product ->
+        val matchingProduct = ppvCardCandidates[event.company.lowercase(Locale.ROOT)].orEmpty().firstOrNull { product ->
             if (!product.company.equals(event.company, true)) return@firstOrNull false
             if (product.eventId.isNotBlank() && product.eventId.equals(event.id, true)) return@firstOrNull true
             val eventTitle = normalizeArtworkTitle(event.title)
@@ -1484,14 +1494,10 @@ private fun NewsScreen(
 ) {
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
-    val enrichedEvents = remember(events.size, catalogRevision) { events.map(withCard) }
-    val recentEvents = remember(enrichedEvents, catalogRevision) {
-        enrichedEvents.asSequence()
+    val recentEvents = remember(events.size, catalogRevision) {
+        events.asSequence()
             .filter(::isDisplayableEventTitle)
-            .filter { event ->
-                event.thumbnail.isNotBlank() &&
-                    (event.availableVideoSources().isNotEmpty() || event.fightCard.any { it.sources.isNotEmpty() })
-            }
+            .filter { it.thumbnail.isNotBlank() }
             .filter { event ->
                 val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
                     runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
@@ -1502,7 +1508,7 @@ private fun NewsScreen(
             .toList()
     }
     val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
-        value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList()) { it } }
+        value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList(), withCard) }
     }
     val latest = recentEvents.filter { it.availableVideoSources().isNotEmpty() }.take(24)
     val latestFights = remember(fightIndex) {
