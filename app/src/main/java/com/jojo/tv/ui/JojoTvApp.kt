@@ -2616,11 +2616,12 @@ private fun ScheduleEventCard(
             val timeLabel = event.displayStartTime().ifBlank { "Horário a confirmar" }
             val countdown = when {
                 onAir -> "TRANSMISSÃO EM ANDAMENTO"
-                start == null -> "Horário a confirmar"
+                start == null -> ""
                 start > nowMillis -> scheduleCountdown(start - nowMillis)
                 else -> "Evento encerrado"
             }
-            androidx.tv.material3.Text(dateLabel + " · " + timeLabel + " · " + countdown, color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            val scheduleLine = listOf(dateLabel, timeLabel, countdown).filter { it.isNotBlank() }.joinToString(" · ")
+            androidx.tv.material3.Text(scheduleLine, color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             androidx.tv.material3.Text(
                 "Abra para ver os detalhes e as opções que realmente estão disponíveis.",
                 color = Color(0xFFE8DFF2), fontSize = 12.sp, maxLines = 2,
