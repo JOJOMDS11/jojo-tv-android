@@ -7,6 +7,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -63,7 +64,10 @@ class NetworkApi {
     private fun execute(request: Request): JSONObject {
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
-            val data = try { JSONObject(raw) } catch (_: Exception) {
+            val data = try {
+                if (raw.trimStart().startsWith("[")) JSONObject().put("events", JSONArray(raw))
+                else JSONObject(raw)
+            } catch (_: Exception) {
                 JSONObject().put("message", "A API retornou uma resposta inválida (${response.code}).")
             }
             if (!response.isSuccessful) {

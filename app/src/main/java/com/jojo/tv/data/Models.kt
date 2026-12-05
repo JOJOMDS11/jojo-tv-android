@@ -41,6 +41,7 @@ data class ScheduledLiveEvent(
     val venue: String = "",
     val officialUrl: String = "",
     val status: String = "",
+    val posterUrl: String = "",
 )
 
 data class PpvProduct(

@@ -139,10 +139,22 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         venue = row.optString("venue"),
                         officialUrl = httpsOnly(row.optString("official_url")),
                         status = status,
+                        posterUrl = httpsOnly(
+                            row.optString("poster").ifBlank { row.optString("thumbnail") }
+                                .ifBlank { schedulePosterFallback(id, title) }
+                        ),
                     )
                 )
             }
         }.sortedWith(compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title })
+    }
+
+    private fun schedulePosterFallback(id: String, title: String): String = when {
+        id.contains("final-battle-2026", ignoreCase = true) || title.contains("Final Battle 2026", true) ->
+            "https://www.allelitewrestling.com/imgproxy/kAlrmXe-irlrKI01hLoQ1KR9DNkW2anlOhr42ndfUwM/rs%3Afit%3A3000%3A0%3A0/g%3Ace/q%3A90/aHR0cHM6Ly9zdG9yYWdlLmdvb2dsZWFwaXMuY29tL2FsbGVsaXRld3Jlc3RsaW5nLWNvbS1wcm9kLzIwMjYvMTAvMTkvODFiZGU5ODUtMzRhYi00NTJjLWIxOGMtNGFmNDNkYWJlNWNiLmpwZw.jpg"
+        id.contains("worlds-end-2026", ignoreCase = true) || title.contains("Worlds End 2026", true) ->
+            "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
+        else -> ""
     }
 
     /** Catálogo completo de uma empresa (ex.: "WWE"), lido em streaming e guardado em memória. */

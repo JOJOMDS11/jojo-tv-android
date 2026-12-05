@@ -1,8 +1,10 @@
 package com.jojo.tv.ui
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
+import android.net.Uri
 import android.graphics.Color as AndroidColor
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -123,7 +125,65 @@ private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING
 /** Uma linha da aba AO VIVO: o PPV, se esta conta já comprou e se está realmente no ar. */
 private data class LiveEntry(val product: PpvProduct, val owned: Boolean, val onAir: Boolean)
 
-private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, WATCH, ACCOUNT, PREFERENCES, PAIR }
+private data class LegendaryMatch(val participants: String, val externalRating: String, val event: LibraryEvent)
+
+private const val AEW_WORLDS_END_ARTWORK =
+    "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
+
+private val LegendaryMatches = listOf(
+    LegendaryMatch(
+        "Kazuchika Okada vs. Kenny Omega", "9,80/10 · Cagematch",
+        LibraryEvent("njpw:2017-01-04:ppv:wrestlekingdom112017", "NJPW", "Wrestle Kingdom 11", "2017-01-04", 2017,
+            "https://archive.org/download/njpw-wrestle-kingdom-11-1080p-eng-2017/njpw-wrestle-kingdom-11-1080p-eng-2017.thumbs/NJPW%20Wrestle%20Kingdom%2011%20%282017%29%20%28ENG%29%20540p_007304.jpg",
+            "Luta lendária de Kazuchika Okada contra Kenny Omega.", 21001.0,
+            "https://archive.org/download/njpw-wrestle-kingdom-11-1080p-eng-2017/NJPW%20Wrestle%20Kingdom%2011%20%282017%29%20%28ENG%29%20540p.mp4",
+            "mp4", true, "PPV", true,
+            fightCard = listOf(FightCardMatch("Kazuchika Okada vs. Kenny Omega", "Kazuchika Okada vs. Kenny Omega"))
+        )
+    ),
+    LegendaryMatch(
+        "Kenny Omega vs. Will Ospreay", "9,73/10 · Cagematch",
+        LibraryEvent("njpw:2023-01-04:ppv:wrestlekingdom17night12023", "NJPW", "Wrestle Kingdom 17 — Night 1", "2023-01-04", 2023,
+            "https://archive.org/download/njpw-wrestle-kingdom-17-night-1-12-iwgp-world-heavyweight/njpw-wrestle-kingdom-17-night-1-12-iwgp-world-heavyweight.thumbs/NJPW%20Wrestle%20Kingdom%2017%20%28Night%201%29%20%282023%29%20%28ENG%29_007680.jpg",
+            "Wrestle Kingdom 17 — Night 1.", 22088.0,
+            "https://archive.org/download/njpw-wrestle-kingdom-17-night-1-12-iwgp-world-heavyweight/NJPW%20Wrestle%20Kingdom%2017%20%28Night%201%29%20%282023%29%20%28ENG%29.mp4",
+            "mp4", true, "PPV", true,
+            fightCard = listOf(FightCardMatch("Kenny Omega vs. Will Ospreay", "Kenny Omega vs. Will Ospreay"))
+        )
+    ),
+    LegendaryMatch(
+        "Shawn Michaels vs. The Undertaker", "9,63/10 · Cagematch",
+        LibraryEvent("wwe:2009-04-05:ppv", "WWE", "WrestleMania 25", "2009-04-05", 2009,
+            "https://archive.org/download/VPPEWW2009_tsc1996/VPPEWW2009_tsc1996.thumbs/WWE%20WrestleMania%2025%202009_000678.jpg",
+            "WrestleMania 25.", 14249.4,
+            "https://archive.org/download/VPPEWW2009_tsc1996/WWE%20WrestleMania%2025%202009.mp4",
+            "mp4", true, "PPV", true,
+            fightCard = listOf(FightCardMatch("Shawn Michaels vs. The Undertaker", "Shawn Michaels vs. The Undertaker"))
+        )
+    ),
+    LegendaryMatch(
+        "AJ Styles vs. Christopher Daniels vs. Samoa Joe", "9,67/10 · Cagematch",
+        LibraryEvent("tna:2005-09-11:ppv:unbreakable", "TNA", "Unbreakable", "2005-09-11", 2005,
+            "https://i.ytimg.com/vi/mTm3IQBzKmI/hqdefault.jpg",
+            "Unbreakable 2005.", 10285.08,
+            "https://archive.org/download/tnappv/2005/TNA%20Unbreakable%202005.mp4",
+            "mp4", true, "PPV", true,
+            fightCard = listOf(FightCardMatch("AJ Styles vs. Christopher Daniels vs. Samoa Joe", "AJ Styles vs. Christopher Daniels vs. Samoa Joe"))
+        )
+    ),
+    LegendaryMatch(
+        "Kenta Kobashi vs. Samoa Joe", "9,67/10 · Cagematch",
+        LibraryEvent("roh:2005-10-01:ppv:joevskobashi", "ROH", "Joe vs. Kobashi", "2005-10-01", 2005,
+            "https://archive.org/download/2005-02-19-roh-3rd-anniversary-celebration-day-1/2005-02-19-roh-3rd-anniversary-celebration-day-1.thumbs/2005-10-01%20ROH%20Joe%20vs.%20Kobashi_003594.jpg",
+            "ROH: Joe vs. Kobashi.", 10789.0,
+            "https://archive.org/download/2005-02-19-roh-3rd-anniversary-celebration-day-1/2005-10-01%20ROH%20Joe%20vs.%20Kobashi.mp4",
+            "mp4", true, "PPV", true,
+            fightCard = listOf(FightCardMatch("Kenta Kobashi vs. Samoa Joe", "Kenta Kobashi vs. Samoa Joe"))
+        )
+    )
+)
+
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, COMMUNITY, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
 @Composable
 fun JojoTvApp() {
@@ -153,6 +213,11 @@ fun JojoTvApp() {
     var companyLoading by remember { mutableStateOf(false) }
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var selectedPlayerEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var selectedScheduleEvent by remember { mutableStateOf<ScheduledLiveEvent?>(null) }
+    var scheduleLookupEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
+    var scheduleLookupLoading by remember { mutableStateOf(false) }
+    var communitySearchQuery by remember { mutableStateOf("") }
     var selectedProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var checkoutUrl by remember { mutableStateOf("") }
     var busyMessage by remember { mutableStateOf("") }
@@ -218,7 +283,13 @@ fun JojoTvApp() {
                 it.company.equals(product.company, ignoreCase = true) &&
                     normalizeArtworkTitle(it.title) == normalizeArtworkTitle(product.title)
             }
-        val cover = matchingEvent?.thumbnail.orEmpty()
+        val matchingSchedule = liveScheduleEvents.firstOrNull { scheduleMatchesProduct(it, product) }
+        val scheduleCover = matchingSchedule?.posterUrl.orEmpty()
+        val specialCover = if (product.company.equals("AEW", true) &&
+            normalizeArtworkTitle(product.title).contains("worldsend")) AEW_WORLDS_END_ARTWORK else ""
+        val cover = specialCover
+            .ifBlank { scheduleCover }
+            .ifBlank { matchingEvent?.thumbnail.orEmpty() }
             .ifBlank { knownEvents.firstOrNull { it.company.equals(product.company, true) && it.thumbnail.isNotBlank() }?.thumbnail.orEmpty() }
             .ifBlank { companyFallbackArtwork(product.company) }
         return if (cover.isBlank()) product else product.copy(posterUrl = cover)
@@ -334,7 +405,36 @@ fun JojoTvApp() {
         val savedPosition = tvPreferences.getLong("resume_${event.id}", 0L).coerceAtLeast(0L)
         playbackGrant = PlaybackGrant(title = event.title, type = event.publicPlaybackType, url = event.publicPlaybackUrl, eventId = event.id, startPositionMillis = savedPosition)
         selectedEvent = null
+        selectedPlayerEvent = null
+        selectedScheduleEvent = null
         busyMessage = ""
+    }
+
+    fun openExternalPlayer(event: LibraryEvent) {
+        if (event.publicPlaybackUrl.isBlank()) {
+            busyMessage = "Não existe uma URL direta compatível para abrir em outro player."
+            return
+        }
+        try {
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(event.publicPlaybackUrl), "video/*")
+            context.startActivity(Intent.createChooser(view, "Escolher player de vídeo"))
+            selectedPlayerEvent = null
+        } catch (error: Exception) {
+            busyMessage = error.message ?: "Nenhum player externo conseguiu abrir esta fonte."
+        }
+    }
+
+    fun openOfficialPage(url: String) {
+        val safe = runCatching { java.net.URI(url) }.getOrNull()
+        if (safe?.scheme != "https" || safe?.host.isNullOrBlank() || safe?.userInfo != null) {
+            busyMessage = "O evento não possui um endereço oficial válido."
+            return
+        }
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (error: Exception) {
+            busyMessage = error.message ?: "Não foi possível abrir a página oficial."
+        }
     }
 
     fun surprise(pool: List<LibraryEvent>) {
@@ -620,6 +720,25 @@ fun JojoTvApp() {
         }
     }
 
+    LaunchedEffect(selectedScheduleEvent?.id) {
+        val scheduled = selectedScheduleEvent ?: run {
+            scheduleLookupEvents = emptyList()
+            scheduleLookupLoading = false
+            return@LaunchedEffect
+        }
+        scheduleLookupEvents = emptyList()
+        scheduleLookupLoading = true
+        try {
+            scheduleLookupEvents = repository.loadCompany(scheduled.company.lowercase())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // O detalhe ainda permite abrir a referência oficial mesmo sem catálogo de vídeo.
+        } finally {
+            scheduleLookupLoading = false
+        }
+    }
+
     LaunchedEffect(selectedCompany, libraryEvents.size) {
         if (selectedCompany == "TODAS") {
             companyEvents = emptyList()
@@ -639,16 +758,20 @@ fun JojoTvApp() {
         }
     }
 
-    BackHandler(enabled = selectedEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
-        if (selectedCardEvent != null) selectedCardEvent = null
-        else if (selectedCardProduct != null) selectedCardProduct = null
-        else if (disconnectConfirm) disconnectConfirm = false
-        else {
-            showStoreQr = false
-            selectedEvent = null
-            selectedProduct = null
-            checkoutUrl = ""
-            playbackGrant = null
+    BackHandler(enabled = selectedEvent != null || selectedPlayerEvent != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
+        when {
+            selectedCardEvent != null -> selectedCardEvent = null
+            selectedCardProduct != null -> selectedCardProduct = null
+            selectedPlayerEvent != null -> selectedPlayerEvent = null
+            selectedScheduleEvent != null -> selectedScheduleEvent = null
+            disconnectConfirm -> disconnectConfirm = false
+            else -> {
+                showStoreQr = false
+                selectedEvent = null
+                selectedProduct = null
+                checkoutUrl = ""
+                playbackGrant = null
+            }
         }
     }
 
@@ -743,6 +866,7 @@ fun JojoTvApp() {
                     refreshMessage = contentError,
                     onRefresh = ::refreshPublicContent,
                     onOpen = { selectedEvent = it },
+                    onOpenSchedule = { selectedScheduleEvent = it },
                     onSurprise = { surprise(libraryEvents.toList()) },
                 )
                 Destination.LIBRARY -> LibraryScreen(
@@ -783,6 +907,13 @@ fun JojoTvApp() {
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                     onRefresh = ::refreshPublicContent,
                     onOpenWatch = { destination = Destination.WATCH },
+                    onOpenSchedule = { selectedScheduleEvent = it },
+                )
+                Destination.COMMUNITY -> CommunityScreen(
+                    matches = LegendaryMatches,
+                    searchQuery = communitySearchQuery,
+                    onSearch = { communitySearchQuery = it },
+                    onOpen = { selectedPlayerEvent = it },
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
@@ -830,8 +961,39 @@ fun JojoTvApp() {
                     val match = ppvProducts.firstOrNull { candidate -> (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) || (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title)) }
                     if (match != null) { selectedEvent = null; selectedProduct = productWithCover(match) }
                 },
-                onOpenBilibili = { bilibiliEvent = event; selectedEvent = null },
-                onPlay = { playEvent(event) },
+                onPlay = { selectedPlayerEvent = event; selectedEvent = null },
+            )
+        }
+        selectedScheduleEvent?.let { scheduled ->
+            val allLibraryEvents = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents).distinctBy { "${it.company}|${it.id}" }
+            val playableEvent = allLibraryEvents.firstOrNull { scheduleMatchesEvent(scheduled, it) &&
+                (it.publicPlaybackUrl.isNotBlank() || it.bilibiliUrl.isNotBlank()) }
+            val ownedForSchedule = ownedProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) && it.watchEnabled }
+            val offerForSchedule = ppvProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) }
+            ScheduleEventDetail(
+                event = scheduled,
+                nowMillis = nowMillis,
+                playableEvent = playableEvent,
+                ownedProduct = ownedForSchedule,
+                ppvOffer = offerForSchedule,
+                resolvingSources = scheduleLookupLoading,
+                onChoosePlayer = { selectedScheduleEvent = null; selectedPlayerEvent = it },
+                onPlayPpv = { playOwnedProduct(it); selectedScheduleEvent = null },
+                onOpenPpv = { selectedScheduleEvent = null; selectedProduct = productWithCover(it) },
+                onOpenOfficial = { openOfficialPage(it) },
+                onDismiss = { selectedScheduleEvent = null },
+            )
+        }
+        selectedPlayerEvent?.let { event ->
+            PlayerChooserDialog(
+                event = event,
+                onUseJojo = { playEvent(event) },
+                onUseExternal = { openExternalPlayer(event) },
+                onUseBilibili = {
+                    selectedPlayerEvent = null
+                    bilibiliEvent = event
+                },
+                onDismiss = { selectedPlayerEvent = null },
             )
         }
         selectedProduct?.let { product ->
@@ -1015,6 +1177,7 @@ private fun TopBar(
             listOf(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
+                Destination.COMMUNITY to "COMUNIDADE",
                 Destination.STORE to "LOJA",
                 Destination.WATCH to "WATCH",
             ).forEach { (item, label) ->
@@ -1174,12 +1337,19 @@ private fun NewsScreen(
     refreshMessage: String,
     onRefresh: () -> Unit,
     onOpen: (LibraryEvent) -> Unit,
+    onOpenSchedule: (ScheduledLiveEvent) -> Unit,
     onSurprise: () -> Unit,
 ) {
     val latest = events.take(24)
+    val recentWindow = nowMillis - 7L * 24L * 60L * 60L * 1000L
+    val futureWindow = nowMillis + 30L * 24L * 60L * 60L * 1000L
     val upcoming = scheduleEvents
-        .filter { it.isTodayOrActive(nowMillis) || (it.startsAtMillis()?.let { start -> start > nowMillis } == true) }
-        .take(12)
+        .filter { event ->
+            val start = event.startsAtMillis()
+            event.isTodayOrActive(nowMillis) || (start != null && start in recentWindow..futureWindow)
+        }
+        .sortedBy { it.startsAt.ifBlank { it.date } }
+        .take(20)
     Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1206,14 +1376,170 @@ private fun NewsScreen(
             if (upcoming.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        androidx.tv.material3.Text("EVENTOS ADICIONADOS À AGENDA", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        androidx.tv.material3.Text("Podem aparecer aqui mesmo sem oferta de venda ou vídeo no acervo.", color = Muted, fontSize = 13.sp)
+                        androidx.tv.material3.Text("EVENTOS RECENTES E PRÓXIMOS", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text("Cards clicáveis com agenda oficial; Assistir só aparece quando existe fonte de vídeo compatível.", color = Muted, fontSize = 13.sp)
                     }
                 }
                 items(upcoming, key = { "news-schedule-${it.id}" }) { event ->
-                    ScheduleEventCard(event, nowMillis)
+                    ScheduleEventCard(event, nowMillis, onOpenSchedule)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CommunityScreen(
+    matches: List<LegendaryMatch>,
+    searchQuery: String,
+    onSearch: (String) -> Unit,
+    onOpen: (LibraryEvent) -> Unit,
+) {
+    val tokens = normalizeSearch(searchQuery).split(' ').filter(String::isNotBlank)
+    val filtered = remember(matches, tokens) {
+        if (tokens.isEmpty()) matches
+        else matches.filter { match ->
+            val key = normalizeSearch("${match.participants} ${match.event.title} ${match.event.company} ${match.event.date}")
+            tokens.all { key.contains(it) }
+        }
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                androidx.tv.material3.Text("JOJO COMMUNITY · RANKINGS", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                androidx.tv.material3.Text("Explorar Wrestling", color = White, fontSize = 32.sp, fontWeight = FontWeight.Black)
+                androidx.tv.material3.Text("Notas da comunidade JOJO e avaliações externas · filtre por empresa, ano e fonte.", color = Muted, fontSize = 14.sp)
+            }
+        }
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Tag("⭐ COMUNIDADE", Muted)
+                Tag("🔥 LUTAS LENDÁRIAS", Gold)
+                Tag("LUTADORES", Muted)
+                Tag("MELHORES SHOWS", Muted)
+            }
+        }
+        item {
+            SearchField(
+                value = searchQuery,
+                onValueChange = onSearch,
+                placeholder = "Buscar pelo nome do lutador · ex.: Kenny Omega",
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            androidx.tv.material3.Text(
+                if (searchQuery.isBlank()) "5 lutas lendárias com evento completo reproduzível no Acervo"
+                else "${filtered.size} resultado(s) para \"${searchQuery.trim()}\"",
+                color = Muted, fontSize = 13.sp,
+            )
+        }
+        if (filtered.isEmpty()) {
+            item { EmptyRail("Nenhuma luta desta seleção combina com essa busca. Tente outro lutador.") }
+        } else {
+            items(filtered, key = { it.event.id }) { match ->
+                Row(
+                    Modifier.fillMaxWidth().clickFocus { onOpen(match.event) }
+                        .clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    RemoteCover(match.event.thumbnail, "Capa de ${match.event.title}", Modifier.width(176.dp).height(100.dp), match.event.company)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        androidx.tv.material3.Text(match.participants, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        androidx.tv.material3.Text("${match.event.company} · ${match.event.title} · ${match.event.year}", color = Cyan, fontSize = 13.sp)
+                        androidx.tv.material3.Text(match.externalRating, color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text("Vídeo do evento disponível no Acervo · abrir para escolher o player", color = Muted, fontSize = 12.sp)
+                    }
+                    androidx.tv.material3.Text("›", color = Cyan, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        item {
+            androidx.tv.material3.Text("A lista inicial mostra somente eventos com fonte direta já integrada ao player JOJO TV. As outras áreas serão preenchidas quando houver registros compatíveis.", color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun ScheduleEventDetail(
+    event: ScheduledLiveEvent,
+    nowMillis: Long,
+    playableEvent: LibraryEvent?,
+    ownedProduct: PpvProduct?,
+    ppvOffer: PpvProduct?,
+    resolvingSources: Boolean,
+    onChoosePlayer: (LibraryEvent) -> Unit,
+    onPlayPpv: (PpvProduct) -> Unit,
+    onOpenPpv: (PpvProduct) -> Unit,
+    onOpenOfficial: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val onAir = event.isLiveAt(nowMillis)
+    val poster = event.posterUrl.ifBlank { schedulePosterFallback(event) }
+    ModalScrim(onDismiss) {
+        Row(
+            Modifier.fillMaxWidth(0.84f).height(420.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(26.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            if (poster.isNotBlank()) RemoteCover(poster, "Pôster de ${event.title}", Modifier.width(210.dp).fillMaxHeight(), event.company)
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Tag(if (onAir) "● AO VIVO" else "AGENDA OFICIAL", if (onAir) Color(0xFFFF365D) else Gold)
+                    androidx.tv.material3.Text("${event.company} · ${event.show}", color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                androidx.tv.material3.Text(event.title, color = White, fontSize = 27.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                androidx.tv.material3.Text("${event.date} · ${event.displayStartTime()} · ${event.timezone}", color = Muted, fontSize = 14.sp)
+                if (event.venue.isNotBlank()) androidx.tv.material3.Text(event.venue, color = Muted, fontSize = 13.sp)
+                if (resolvingSources && playableEvent == null) {
+                    StatusLine("Verificando o catálogo completo desta companhia para procurar uma fonte de vídeo compatível…")
+                } else if (playableEvent == null && ownedProduct == null) {
+                    StatusLine("Ainda não existe vídeo compatível confirmado para este evento. O card e o status AO VIVO não significam que uma transmissão esteja disponível.")
+                }
+                if (playableEvent != null) {
+                    FocusAction("ESCOLHER PLAYER", primary = true, onClick = { onChoosePlayer(playableEvent) })
+                }
+                if (ownedProduct != null) {
+                    FocusAction("ASSISTIR · JOJO WATCH", primary = true, onClick = { onPlayPpv(ownedProduct) })
+                } else if (ppvOffer != null) {
+                    FocusAction("PPV / OFERTA", accent = true, onClick = { onOpenPpv(ppvOffer) })
+                }
+                Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (event.officialUrl.isNotBlank()) FocusAction("SITE OFICIAL", compact = true, onClick = { onOpenOfficial(event.officialUrl) })
+                    FocusAction("FECHAR", compact = true, onClick = onDismiss)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerChooserDialog(
+    event: LibraryEvent,
+    onUseJojo: () -> Unit,
+    onUseExternal: () -> Unit,
+    onUseBilibili: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalScrim(onDismiss) {
+        Column(
+            Modifier.fillMaxWidth(0.62f).clip(RoundedCornerShape(22.dp)).background(Panel).padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            androidx.tv.material3.Text("ESCOLHER PLAYER", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+            androidx.tv.material3.Text(event.title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            androidx.tv.material3.Text("${event.company} · ${event.date}", color = Muted, fontSize = 13.sp)
+            if (event.publicPlaybackUrl.isNotBlank()) {
+                FocusAction("PLAYER JOJO TV", primary = true, onClick = onUseJojo)
+                FocusAction("ESCOLHER OUTRO PLAYER INSTALADO", accent = true, onClick = onUseExternal)
+            }
+            if (event.bilibiliUrl.isNotBlank()) FocusAction("BILIBILI INTEGRADO", onClick = onUseBilibili)
+            FocusAction("CANCELAR", compact = true, onClick = onDismiss)
         }
     }
 }
@@ -1486,6 +1812,7 @@ private fun LiveScreen(
     onPair: () -> Unit,
     onRefresh: () -> Unit,
     onOpenWatch: () -> Unit,
+    onOpenSchedule: (ScheduledLiveEvent) -> Unit,
 ) {
     val todaysEvents = scheduleEvents.filter { it.isTodayOrActive(nowMillis) }
     val onAirCount = entries.count { it.onAir } + todaysEvents.count { it.isLiveAt(nowMillis) }
@@ -1517,7 +1844,7 @@ private fun LiveScreen(
                 androidx.tv.material3.Text("AGENDA OFICIAL DE HOJE", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             }
             items(todaysEvents, key = { "live-schedule-${it.id}" }) { event ->
-                ScheduleEventCard(event, nowMillis)
+                ScheduleEventCard(event, nowMillis, onOpenSchedule)
             }
         }
         if (entries.isNotEmpty()) {
@@ -1554,22 +1881,29 @@ private fun LiveScreen(
 }
 
 @Composable
-private fun ScheduleEventCard(event: ScheduledLiveEvent, nowMillis: Long) {
+private fun ScheduleEventCard(
+    event: ScheduledLiveEvent,
+    nowMillis: Long,
+    onClick: (ScheduledLiveEvent) -> Unit,
+) {
     val onAir = event.isLiveAt(nowMillis)
     val accent = if (onAir) Color(0xFFFF365D) else Gold
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().clickFocus { onClick(event) }
+            .clip(RoundedCornerShape(18.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF32203A), Color(0xFF1B1730), Panel)))
             .border(2.dp, accent, RoundedCornerShape(18.dp))
             .padding(horizontal = 22.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        val poster = event.posterUrl.ifBlank { schedulePosterFallback(event) }
+        if (poster.isNotBlank()) RemoteCover(poster, "Pôster de ${event.title}", Modifier.width(116.dp).height(82.dp), event.company)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.clip(RoundedCornerShape(6.dp)).background(accent).padding(horizontal = 10.dp, vertical = 5.dp)) {
                     androidx.tv.material3.Text(
-                        if (onAir) "● AO VIVO" else "HOJE · ${event.displayStartTime()}",
+                        if (onAir) "● AO VIVO" else if (event.startsAtMillis()?.let { it > nowMillis } == true) "HOJE · ${event.displayStartTime()}" else "ENCERRADO",
                         color = if (onAir) White else Ink, fontSize = 12.sp, fontWeight = FontWeight.Black,
                     )
                 }
@@ -1582,10 +1916,11 @@ private fun ScheduleEventCard(event: ScheduledLiveEvent, nowMillis: Long) {
             val details = listOf(event.venue, event.status.replace('_', ' ')).filter { it.isNotBlank() }.joinToString(" · ")
             if (details.isNotBlank()) androidx.tv.material3.Text(details, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             androidx.tv.material3.Text(
-                "Na agenda oficial — não precisa estar à venda para aparecer aqui. A reprodução só surge quando houver uma fonte autorizada.",
+                "Abra para ver os detalhes e as opções que realmente estão disponíveis.",
                 color = Color(0xFFE8DFF2), fontSize = 12.sp, maxLines = 2,
             )
         }
+        androidx.tv.material3.Text("›", color = Cyan, fontSize = 28.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1959,7 +2294,7 @@ private fun PairingScreen(
 }
 
 @Composable
-private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, hasPpvOffer: Boolean, bilibiliUrl: String, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onOpenPpv: () -> Unit, onOpenBilibili: () -> Unit, onPlay: () -> Unit) {
+private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, hasPpvOffer: Boolean, bilibiliUrl: String, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onOpenPpv: () -> Unit, onPlay: () -> Unit) {
     ModalScrim(onDismiss) {
         Row(Modifier.fillMaxWidth(0.82f).height(380.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(220.dp).fillMaxHeight(), event.company)
@@ -1977,11 +2312,9 @@ private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExte
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FocusAction("VER CARD", compact = true, onClick = onViewCard)
                     if (hasPpvOffer) FocusAction("PPV / OFERTA", compact = true, accent = true, onClick = onOpenPpv)
-                    // Com Bilibili e sem vídeo direto, o botão "não integrado" daria lugar a ABRIR NO BILIBILI.
-                    if (hasPublicPlayback || bilibiliUrl.isBlank()) {
-                        FocusAction(when { hasPublicPlayback -> "ASSISTIR NO ACERVO"; hasExternalSources -> "FORMATO/PLAYER NÃO INTEGRADO"; else -> "SEM VÍDEO DISPONÍVEL" }, compact = true, accent = true, onClick = onPlay)
+                    if (hasPublicPlayback || bilibiliUrl.isNotBlank()) {
+                        FocusAction("ESCOLHER PLAYER", compact = true, accent = true, onClick = onPlay)
                     }
-                    if (bilibiliUrl.isNotBlank()) FocusAction("ABRIR NO BILIBILI", compact = true, accent = true, onClick = onOpenBilibili)
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
@@ -2348,6 +2681,37 @@ private fun searchKey(event: LibraryEvent): String =
 
 private fun normalizeArtworkTitle(value: String): String =
     value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+
+private fun schedulePosterFallback(event: ScheduledLiveEvent): String = when {
+    event.id.contains("final-battle-2026", true) || event.title.contains("Final Battle 2026", true) ->
+        "https://www.allelitewrestling.com/imgproxy/kAlrmXe-irlrKI01hLoQ1KR9DNkW2anlOhr42ndfUwM/rs%3Afit%3A3000%3A0%3A0/g%3Ace/q%3A90/aHR0cHM6Ly9zdG9yYWdlLmdvb2dsZWFwaXMuY29tL2FsbGVsaXRld3Jlc3RsaW5nLWNvbS1wcm9kLzIwMjYvMTAvMTkvODFiZGU5ODUtMzRhYi00NTJjLWIxOGMtNGFmNDNkYWJlNWNiLmpwZw.jpg"
+    event.id.contains("worlds-end-2026", true) || event.title.contains("Worlds End 2026", true) ->
+        AEW_WORLDS_END_ARTWORK
+    else -> ""
+}
+
+private fun scheduleMatchesEvent(schedule: ScheduledLiveEvent, event: LibraryEvent): Boolean {
+    if (!schedule.company.equals(event.company, true)) return false
+    if (schedule.date.take(10) != event.date.take(10)) return false
+    val showKey = normalizeArtworkTitle(schedule.show)
+    val scheduleTitle = normalizeArtworkTitle(schedule.title)
+    val eventTitle = normalizeArtworkTitle(event.title)
+    return eventTitle == showKey || eventTitle == scheduleTitle ||
+        (showKey.isNotBlank() && (scheduleTitle.contains(eventTitle) || eventTitle.contains(showKey)))
+}
+
+private fun scheduleMatchesProduct(schedule: ScheduledLiveEvent, product: PpvProduct): Boolean {
+    if (!schedule.company.equals(product.company, true)) return false
+    if (product.eventId.equals(schedule.id, true)) return true
+    val wanted = normalizeArtworkTitle(schedule.title)
+    val show = normalizeArtworkTitle(schedule.show)
+    val actual = normalizeArtworkTitle(product.title)
+    val titleMatches = actual == wanted || actual == show || wanted.contains(actual) || actual.contains(show)
+    if (!titleMatches) return false
+    val productDate = product.eventDate.take(10)
+    return productDate.isBlank() || productDate == schedule.date.take(10) ||
+        (schedule.startsAt.isNotBlank() && product.eventStartsAt.take(10) == schedule.startsAt.take(10))
+}
 
 private fun companyFallbackArtwork(company: String): String = when (company.uppercase(Locale.ROOT)) {
     // These two feeds currently have no thumbnail URLs; use a recognizable series/promotion artwork.
