@@ -675,7 +675,7 @@ fun JojoTvApp() {
             TopBar(
                 destination = destination,
                 connected = !deviceToken.isNullOrBlank(),
-                livePpvCount = liveCount,
+                livePpvCount = livePpvCount,
                 onNavigate = { destination = it },
                 onSurprise = { surprise(libraryEvents.toList()) },
                 onConnect = {
