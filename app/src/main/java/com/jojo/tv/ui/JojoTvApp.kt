@@ -953,11 +953,12 @@ fun JojoTvApp() {
                     },
                 )
                 Destination.NEWS -> NewsScreen(
-                    events = libraryEvents.toList(),
-                    scheduleEvents = liveScheduleEvents.toList(),
+                    events = libraryEvents,
+                    scheduleEvents = liveScheduleEvents,
                     nowMillis = nowMillis,
                     refreshing = publicRefreshing,
                     refreshMessage = contentError,
+                    catalogRevision = catalogRevision,
                     onRefresh = ::refreshPublicContent,
                     onOpen = { selectedEvent = it },
                     onOpenSchedule = { selectedScheduleEvent = it },
@@ -1023,6 +1024,7 @@ fun JojoTvApp() {
                         onPlayFight = ::requestFightSources,
                         refreshing = publicRefreshing,
                         onRefresh = ::refreshPublicContent,
+                        catalogRevision = catalogRevision,
                     )
                 }
                 Destination.WATCH -> WatchScreen(
@@ -1479,6 +1481,7 @@ private fun NewsScreen(
     nowMillis: Long,
     refreshing: Boolean,
     refreshMessage: String,
+    catalogRevision: Int,
     onRefresh: () -> Unit,
     onOpen: (LibraryEvent) -> Unit,
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
@@ -1487,7 +1490,7 @@ private fun NewsScreen(
 ) {
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
-    val recentEvents = remember(events, recentCutoff) {
+    val recentEvents = remember(events.size, catalogRevision) {
         events.asSequence()
             .filter(::isDisplayableEventTitle)
             .filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
@@ -1500,7 +1503,7 @@ private fun NewsScreen(
             .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
             .toList()
     }
-    val fightIndex by produceState(ExploreIndex(), recentEvents) {
+    val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList()) { it } }
     }
     val latest = recentEvents.take(24)
@@ -1680,6 +1683,7 @@ private fun CommunityScreen(
     products: List<PpvProduct>,
     withCard: (LibraryEvent) -> LibraryEvent,
     loading: Boolean,
+    catalogRevision: Int,
     searchQuery: String,
     onSearch: (String) -> Unit,
     onPlayFight: (LibraryEvent, FightCardMatch) -> Unit,
@@ -1689,7 +1693,7 @@ private fun CommunityScreen(
     var area by remember { mutableStateOf(0) }
     var selectedWrestler by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
     // A chave não depende da identidade da lista: só refaz o índice quando o conteúdo realmente muda.
-    val signature = remember(events, products) { 31 * events.hashCode() + products.hashCode() }
+    val signature = events.size * 31 + products.size * 13 + catalogRevision
     val index by produceState(ExploreIndex(), signature) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(events, products, withCard) }
     }
