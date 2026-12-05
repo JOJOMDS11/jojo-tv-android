@@ -21,6 +21,8 @@ data class LibraryEvent(
     val brand: String = "",
     /** Card de lutas quando o catálogo da biblioteca o envia (mesmo formato do fight_card dos PPVs). */
     val fightCard: List<FightCardMatch> = emptyList(),
+    /** Página do vídeo no Bilibili (bilibili.tv), quando o catálogo tem uma fonte desse tipo. */
+    val bilibiliUrl: String = "",
 )
 
 data class PpvProduct(

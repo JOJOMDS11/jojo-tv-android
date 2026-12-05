@@ -4,6 +4,69 @@ import org.json.JSONObject
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     private val companyCache = mutableMapOf<String, List<LibraryEvent>>()
+    private var bilibiliCache: BilibiliCatalogue? = null
+
+    /** Fontes do Bilibili: id do evento -> página do vídeo, e eventos que só existem no updates.json. */
+    private class BilibiliCatalogue(val byId: Map<String, String>, val extras: List<LibraryEvent>)
+
+    /**
+     * As fontes do Bilibili não estão nos <empresa>.json: vivem no updates.json (e em edições manuais).
+     * Falha de rede aqui não derruba o acervo; só fica sem Bilibili até a próxima tentativa.
+     */
+    private suspend fun loadBilibili(): BilibiliCatalogue {
+        bilibiliCache?.let { return it }
+        val byId = mutableMapOf<String, String>()
+        val extras = mutableListOf<LibraryEvent>()
+        var complete = true
+        try {
+            val events = api.get("${NetworkApi.LIBRARY_BASE}/updates.json").optJSONArray("events")
+            if (events != null) for (index in 0 until events.length()) {
+                val row = events.optJSONObject(index) ?: continue
+                val url = BilibiliLinks.fromSources(row.optJSONArray("sources"))
+                val id = row.optString("id")
+                if (url.isBlank() || id.isBlank()) continue
+                byId[id] = url
+                val title = row.optString("title").ifBlank { row.optString("show") }
+                val company = row.optString("company")
+                if (title.isBlank() || company.isBlank()) continue
+                val show = row.optString("show")
+                extras += LibraryEvent(
+                    id = id,
+                    company = company.uppercase(),
+                    title = title,
+                    date = row.optString("date"),
+                    year = row.optInt("year"),
+                    thumbnail = httpsOnly(row.optString("thumbnail")),
+                    description = "",
+                    durationSeconds = 0.0,
+                    hasExternalSources = true,
+                    show = show,
+                    isPpv = show.trim().lowercase() in PPV_SHOWS,
+                    brand = show.trim(),
+                    bilibiliUrl = url,
+                )
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { complete = false }
+        try {
+            // Edições manuais: só anexam o Bilibili a eventos que já existem no catálogo.
+            val edits = api.get("${NetworkApi.LIBRARY_BASE}/config/event_edits.json").optJSONObject("events")
+            if (edits != null) {
+                val keys = edits.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val url = BilibiliLinks.fromSources(edits.optJSONObject(id)?.optJSONArray("added"))
+                    if (url.isNotBlank()) byId.putIfAbsent(id, url)
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { /* arquivo opcional */ }
+        val result = BilibiliCatalogue(byId, extras)
+        if (complete) bilibiliCache = result
+        return result
+    }
 
     /** Prévia rápida da home. Só entram eventos com vídeo que a TV consegue tocar. */
     suspend fun loadLibrary(): List<LibraryEvent> {
@@ -50,7 +113,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             reader.endObject()
             results
         }
-        val sorted = sortEvents(events)
+        val bilibili = loadBilibili()
+        val knownIds = events.map { it.id }.toSet()
+        val merged = events.map { event ->
+            bilibili.byId[event.id]?.let { event.copy(bilibiliUrl = it, hasExternalSources = true) } ?: event
+        } + bilibili.extras.filter { it.company.equals(key, ignoreCase = true) && it.id !in knownIds }
+        val sorted = sortEvents(merged)
         companyCache[key] = sorted
         return sorted
     }

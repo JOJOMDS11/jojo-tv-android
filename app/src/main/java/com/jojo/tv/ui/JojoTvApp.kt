@@ -164,6 +164,7 @@ fun JojoTvApp() {
     var accountMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var bilibiliEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var playbackBusy by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var fullCatalog by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
@@ -582,6 +583,14 @@ fun JojoTvApp() {
                     busyMessage = "A sessão deste PPV expirou por inatividade. Abra o evento novamente."
                 },
             )
+        } else if (bilibiliEvent != null) {
+            val biliEvent = bilibiliEvent!!
+            BilibiliScreen(
+                url = biliEvent.bilibiliUrl,
+                title = biliEvent.title,
+                // Ao sair, volta para o detalhe do show de onde a pessoa veio.
+                onExit = { selectedEvent = biliEvent; bilibiliEvent = null },
+            )
         } else Column(Modifier.fillMaxSize()) {
             TopBar(
                 destination = destination,
@@ -702,9 +711,11 @@ fun JojoTvApp() {
                 event = event,
                 hasPublicPlayback = event.publicPlaybackUrl.isNotBlank(),
                 hasExternalSources = event.hasExternalSources,
+                bilibiliUrl = event.bilibiliUrl,
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
                 onViewCard = { selectedCardEvent = event },
+                onOpenBilibili = { bilibiliEvent = event; selectedEvent = null },
                 onPlay = { playEvent(event) },
             )
         }
@@ -1732,7 +1743,7 @@ private fun PairingScreen(
 }
 
 @Composable
-private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onPlay: () -> Unit) {
+private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, bilibiliUrl: String, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onOpenBilibili: () -> Unit, onPlay: () -> Unit) {
     ModalScrim(onDismiss) {
         Row(Modifier.fillMaxWidth(0.82f).height(380.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(220.dp).fillMaxHeight(), event.company)
@@ -1742,14 +1753,18 @@ private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExte
                 androidx.tv.material3.Text(listOf(event.date, event.year.takeIf { it > 0 }?.toString().orEmpty()).filter(String::isNotBlank).joinToString(" · "), color = Muted, fontSize = 15.sp)
                 androidx.tv.material3.Text(event.description.ifBlank { "Conteúdo do catálogo JOJO Library." }, color = Muted, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 androidx.tv.material3.Text(
-                    when { hasPublicPlayback -> "Fonte pública compatível · Internet Archive"; hasExternalSources -> "Fonte presente · formato ou player ainda não integrado à TV"; else -> "Sem fonte de vídeo no catálogo" },
+                    when { hasPublicPlayback -> "Fonte pública compatível · Internet Archive"; bilibiliUrl.isNotBlank() -> "Fonte no Bilibili · abre a página do vídeo na TV (pode depender da sua região)"; hasExternalSources -> "Fonte presente · formato ou player ainda não integrado à TV"; else -> "Sem fonte de vídeo no catálogo" },
                     color = if (hasPublicPlayback) Cyan else Muted, fontSize = 13.sp,
                 )
                 Spacer(Modifier.weight(1f))
                 if (busyMessage.isNotBlank()) StatusLine(busyMessage)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FocusAction("VER CARD", compact = true, onClick = onViewCard)
-                    FocusAction(when { hasPublicPlayback -> "ASSISTIR NO ACERVO"; hasExternalSources -> "FORMATO/PLAYER NÃO INTEGRADO"; else -> "SEM VÍDEO DISPONÍVEL" }, compact = true, accent = true, onClick = onPlay)
+                    // Com Bilibili e sem vídeo direto, o botão "não integrado" daria lugar a ABRIR NO BILIBILI.
+                    if (hasPublicPlayback || bilibiliUrl.isBlank()) {
+                        FocusAction(when { hasPublicPlayback -> "ASSISTIR NO ACERVO"; hasExternalSources -> "FORMATO/PLAYER NÃO INTEGRADO"; else -> "SEM VÍDEO DISPONÍVEL" }, compact = true, accent = true, onClick = onPlay)
+                    }
+                    if (bilibiliUrl.isNotBlank()) FocusAction("ABRIR NO BILIBILI", compact = true, accent = true, onClick = onOpenBilibili)
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
