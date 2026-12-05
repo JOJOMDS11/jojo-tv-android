@@ -29,6 +29,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val manualAddedByIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
         val removedById = mutableMapOf<String, Set<String>>()
         val removedByIdentity = mutableMapOf<String, Set<String>>()
+        val identityById = mutableMapOf<String, String>()
         val extras = mutableListOf<LibraryEvent>()
         var complete = true
         try {
@@ -57,7 +58,21 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
         try {
             // Edições manuais: remoções ocultam fontes herdadas/aprovadas; "added" volta a incluí-las.
-            val edits = api.get("${NetworkApi.LIBRARY_BASE}/config/event_edits.json").optJSONObject("events")
+            val editRoot = api.get("${NetworkApi.LIBRARY_BASE}/config/event_edits.json")
+            val edits = editRoot.optJSONObject("events")
+            val manualEvents = editRoot.optJSONObject("manualEvents")
+            if (manualEvents != null) {
+                val manualKeys = manualEvents.keys()
+                while (manualKeys.hasNext()) {
+                    val id = manualKeys.next()
+                    val row = manualEvents.optJSONObject(id) ?: continue
+                    val company = row.optString("company").trim()
+                    val date = row.optString("date").take(10)
+                    val title = row.optString("title").ifBlank { row.optString("show") }.trim()
+                    val identity = sourceIdentity(company, date, title)
+                    if (identity != null) identityById[row.optString("id").ifBlank { id }] = identity
+                }
+            }
             if (edits != null) {
                 val keys = edits.keys()
                 while (keys.hasNext()) {
@@ -112,7 +127,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     if (thumb.isNotBlank()) normalized.put("thumbnailUrl", thumb)
                     val source = parseVideoSources(org.json.JSONArray().put(normalized)).firstOrNull() ?: continue
                     approvedById[eventId] = (approvedById[eventId].orEmpty() + source).distinctBy { it.url }
-                    sourceIdentityFromEditId(eventId)?.let { key ->
+                    (identityById[eventId] ?: sourceIdentityFromEditId(eventId))?.let { key ->
                         approvedByIdentity[key] = (approvedByIdentity[key].orEmpty() + source).distinctBy { it.url }
                     }
                 }
