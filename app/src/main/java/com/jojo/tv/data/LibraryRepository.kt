@@ -190,6 +190,15 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             .distinctBy { it.url }
     }
 
+    private fun enrichEventSources(event: LibraryEvent, catalogue: SourceCatalogue): LibraryEvent {
+        val sources = sourcesForEvent(event, catalogue)
+        return event.copy(
+            sources = sources,
+            hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
+            bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
+        )
+    }
+
     private fun mergeFeedEvent(primary: LibraryEvent, extra: LibraryEvent): LibraryEvent {
         val sources = (primary.sources + extra.sources).distinctBy { it.url }
         return primary.copy(
@@ -252,18 +261,15 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
         val enriched = results.map { event ->
-            val sources = sourcesForEvent(event, feed)
-            event.copy(
-                sources = sources,
-                hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
-                bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
+            enrichEventSources(event, feed).copy(
+                addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis,
             )
         }.toMutableList()
         val indexByKey = enriched.indices.associateBy { index ->
             val event = enriched[index]
             "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
         }.toMutableMap()
-        feed.extras.forEach { extra ->
+        feed.extras.map { enrichEventSources(it, feed) }.forEach { extra ->
             val key = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
             val existingIndex = indexByKey[key]
             if (existingIndex != null) {
@@ -400,19 +406,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             results
         }
         val feed = loadSourceCatalogue()
-        val enriched = events.map { event ->
-            val sources = sourcesForEvent(event, feed)
-            event.copy(
-                sources = sources,
-                hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
-                bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
-            )
-        }.toMutableList()
+        val enriched = events.map { event -> enrichEventSources(event, feed) }.toMutableList()
         val indexByKey = enriched.indices.associateBy { index ->
             val event = enriched[index]
             "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
         }.toMutableMap()
-        feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }.forEach { extra ->
+        feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }
+            .map { enrichEventSources(it, feed) }.forEach { extra ->
             val eventKey = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
             val existingIndex = indexByKey[eventKey]
             if (existingIndex != null) {
