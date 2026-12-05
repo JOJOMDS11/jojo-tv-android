@@ -706,7 +706,7 @@ fun JojoTvApp() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(60 * 1000L)
+            delay(5 * 60 * 1000L)
             refreshPublicContent()
         }
     }
