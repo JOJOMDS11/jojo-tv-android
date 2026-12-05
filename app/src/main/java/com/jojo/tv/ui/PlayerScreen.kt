@@ -8,6 +8,8 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ProgressBar
+import android.widget.SeekBar
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,8 +47,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.CircularProgressIndicator
-import androidx.tv.material3.Slider
 import com.jojo.tv.data.PlaybackGrant
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -488,7 +488,12 @@ fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                CircularProgressIndicator()
+                AndroidView(
+                    modifier = Modifier.size(46.dp),
+                    factory = { viewContext ->
+                        ProgressBar(viewContext).apply { isIndeterminate = true }
+                    },
+                )
                 androidx.tv.material3.Text(
                     when {
                         pageLoading -> "Carregando o player ${grant.title}…"
@@ -530,21 +535,39 @@ fun PlayerScreen(
                         fontSize = 12.sp,
                     )
                 }
-                Slider(
-                    value = if (scrubbing) scrubPosition else mediaPosition,
-                    onValueChange = {
-                        if (mediaDuration > 0f) {
-                            scrubbing = true
-                            scrubPosition = it.coerceIn(0f, mediaDuration)
+                AndroidView(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    factory = { viewContext ->
+                        SeekBar(viewContext).apply {
+                            max = 1000
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                                    if (fromUser && mediaDuration > 0f) {
+                                        scrubbing = true
+                                        scrubPosition = mediaDuration * progress / 1000f
+                                    }
+                                }
+                                override fun onStartTrackingTouch(seekBar: SeekBar?) { scrubbing = true }
+                                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                                    if (mediaDuration > 0f) {
+                                        scrubPosition = mediaDuration * (seekBar?.progress ?: 0) / 1000f
+                                        seekWebTo(scrubPosition)
+                                    }
+                                    scrubbing = false
+                                }
+                            })
                         }
                     },
-                    onValueChangeFinished = {
-                        if (scrubbing) seekWebTo(scrubPosition)
-                        scrubbing = false
+                    update = { seekBar ->
+                        seekBar.isEnabled = mediaDuration > 0f
+                        if (!scrubbing && mediaDuration > 0f) {
+                            seekBar.progress = ((mediaPosition / mediaDuration) * 1000f).toInt().coerceIn(0, 1000)
+                        } else if (mediaDuration <= 0f) {
+                            seekBar.progress = 0
+                        }
                     },
-                    enabled = mediaDuration > 0f,
-                    valueRange = 0f..mediaDuration.coerceAtLeast(1f),
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
                     Modifier.fillMaxWidth(),
