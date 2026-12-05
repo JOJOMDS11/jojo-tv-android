@@ -79,9 +79,10 @@ jobs:
           JOJO_TV_KEY_ALIAS: ${{ secrets.JOJO_TV_KEY_ALIAS }}
           JOJO_TV_KEY_PASSWORD: ${{ secrets.JOJO_TV_KEY_PASSWORD }}
         run: |
-          # VersionCode is monotonic: 1.0 must upgrade every previous 0.2.x build.
-          RELEASE_CODE=10001
-          RELEASE_NAME="1.0.1"
+          # VersionCode sobe sozinho a cada execução (10000 + número da execução), sempre acima de 1.0.1 (10001),
+          # senão a TV nunca enxerga a atualização como "mais nova".
+          RELEASE_CODE=$((10000 + ${{ github.run_number }}))
+          RELEASE_NAME="1.0.${{ github.run_number }}"
           gradle assembleRelease \
             -PappVersionCode="$RELEASE_CODE" \
             -PappVersionName="$RELEASE_NAME"
@@ -119,9 +120,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="jojo-tv-101"
-          TITLE="JOJO TV 1.0.1"
-          NOTES="Atualização JOJO TV 1.0.1: restaura Explorar no estilo JOJO COMMUNITY · RANKINGS, limita listas a conteúdo com imagem e fonte de vídeo, adiciona busca/filtros/refresh, melhora o carregamento e corrige duplicidades de agenda e destaque do acervo. O aplicativo verifica esta release ao iniciar."
+          TAG="jojo-tv-${JOJO_RELEASE_CODE}"
+          TITLE="JOJO TV ${JOJO_RELEASE_NAME}"
+          NOTES="Atualização JOJO TV ${JOJO_RELEASE_NAME}: Explorar simplificado (lutas completas individuais e busca por lutador), aba AO VIVO que só pisca quando há transmissão no ar, Collision com horário correto, continuar assistindo no Acervo e descrições nos detalhes. O aplicativo verifica esta release ao iniciar."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG já existe; substituindo os arquivos publicados."
