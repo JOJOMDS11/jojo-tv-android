@@ -347,7 +347,7 @@ fun JojoTvApp() {
                         (eventTitle.contains(productTitle) || productTitle.contains(eventTitle)))
                 val eventDate = it.date.take(10)
                 val productDate = product.eventDate.take(10)
-                titleMatches || (eventDate.isNotBlank() && eventDate == productDate)
+                titleMatches && (productDate.isBlank() || eventDate == productDate)
             }
         val matchingSchedule = liveScheduleEvents.firstOrNull { scheduleMatchesProduct(it, product) }
         val scheduleCover = matchingSchedule?.posterUrl.orEmpty()
@@ -2964,7 +2964,7 @@ private fun scheduleMatchesProduct(schedule: ScheduledLiveEvent, product: PpvPro
     val titleMatches = actual == wanted || actual == show ||
         (actual.length >= 6 && wanted.length >= 6 && (wanted.contains(actual) || actual.contains(wanted))) ||
         (actual.isNotBlank() && show.isNotBlank() && (actual.contains(show) || show.contains(actual)))
-    if (!titleMatches && (productDate.isBlank() || productDate != schedule.date.take(10))) return false
+    if (!titleMatches) return false
     return productDate.isBlank() || productDate == schedule.date.take(10) ||
         (schedule.startsAt.isNotBlank() && product.eventStartsAt.take(10) == schedule.startsAt.take(10))
 }
