@@ -868,14 +868,6 @@ fun JojoTvApp() {
                     }
                 },
             )
-        } else if (bilibiliEvent != null) {
-            val biliEvent = bilibiliEvent!!
-            BilibiliScreen(
-                url = biliEvent.bilibiliUrl,
-                title = biliEvent.title,
-                // Ao sair, volta para o detalhe do show de onde a pessoa veio.
-                onExit = { selectedEvent = biliEvent; bilibiliEvent = null },
-            )
         } else Column(Modifier.fillMaxSize()) {
             TopBar(
                 destination = destination,
@@ -977,10 +969,22 @@ fun JojoTvApp() {
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
                 Destination.EXPLORE -> CommunityScreen(
-                    matches = LegendaryMatches,
+                    events = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
+                        .distinctBy { "${it.company}|${it.id}" },
                     searchQuery = communitySearchQuery,
                     onSearch = { communitySearchQuery = it },
-                    onOpen = { selectedPlayerEvent = it },
+                    onOpen = { selectedEvent = it },
+                    onPlayFight = { event, match ->
+                        selectedSourceSelection = PendingSourceSelection(
+                            event = event,
+                            title = match.title,
+                            subtitle = "${event.company} · ${event.title} · ${event.date}",
+                            sources = match.sources,
+                        )
+                    },
+                    continueWatchingEvent = continueWatchingEvent,
+                    continueWatchingPosition = continueWatchingPosition,
+                    onContinueWatching = { playEvent(it) },
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
@@ -1015,26 +1019,32 @@ fun JojoTvApp() {
         }
 
         selectedEvent?.let { event ->
+            val hasPpvOffer = ppvProducts.any { candidate ->
+                (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) ||
+                    (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title))
+            }
             EventDetail(
                 event = event,
-                hasPublicPlayback = event.publicPlaybackUrl.isNotBlank(),
-                hasExternalSources = event.hasExternalSources,
-                bilibiliUrl = event.bilibiliUrl,
+                hasPpvOffer = hasPpvOffer,
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
                 onViewCard = { selectedCardEvent = event },
-                hasPpvOffer = ppvProducts.any { candidate -> (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) || (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title)) },
                 onOpenPpv = {
-                    val match = ppvProducts.firstOrNull { candidate -> (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) || (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title)) }
+                    val match = ppvProducts.firstOrNull { candidate ->
+                        (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) ||
+                            (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title))
+                    }
                     if (match != null) { selectedEvent = null; selectedProduct = productWithCover(match) }
                 },
-                onPlay = { selectedPlayerEvent = event; selectedEvent = null },
+                onChooseSource = { requestEventSources(event) },
             )
         }
         selectedScheduleEvent?.let { scheduled ->
-            val allLibraryEvents = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents).distinctBy { "${it.company}|${it.id}" }
-            val playableEvent = allLibraryEvents.firstOrNull { scheduleMatchesEvent(scheduled, it) &&
-                (it.publicPlaybackUrl.isNotBlank() || it.bilibiliUrl.isNotBlank()) }
+            val allLibraryEvents = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
+                .distinctBy { "${it.company}|${it.id}" }
+            val playableEvent = allLibraryEvents.firstOrNull {
+                scheduleMatchesEvent(scheduled, it) && it.availableVideoSources().isNotEmpty()
+            }
             val ownedForSchedule = ownedProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) && it.watchEnabled }
             val offerForSchedule = ppvProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) }
             ScheduleEventDetail(
@@ -1044,23 +1054,21 @@ fun JojoTvApp() {
                 ownedProduct = ownedForSchedule,
                 ppvOffer = offerForSchedule,
                 resolvingSources = scheduleLookupLoading,
-                onChoosePlayer = { selectedScheduleEvent = null; selectedPlayerEvent = it },
+                onChooseSource = { event -> selectedScheduleEvent = null; requestEventSources(event) },
+                onViewFights = { event -> selectedScheduleEvent = null; selectedCardEvent = event },
                 onPlayPpv = { playOwnedProduct(it); selectedScheduleEvent = null },
                 onOpenPpv = { selectedScheduleEvent = null; selectedProduct = productWithCover(it) },
                 onOpenOfficial = { openOfficialPage(it) },
                 onDismiss = { selectedScheduleEvent = null },
             )
         }
-        selectedPlayerEvent?.let { event ->
-            PlayerChooserDialog(
-                event = event,
-                onUseJojo = { playEvent(event) },
-                onUseExternal = { openExternalPlayer(event) },
-                onUseBilibili = {
-                    selectedPlayerEvent = null
-                    bilibiliEvent = event
-                },
-                onDismiss = { selectedPlayerEvent = null },
+        selectedSourceSelection?.let { pending ->
+            SourceChooserDialog(
+                title = pending.title,
+                subtitle = pending.subtitle,
+                sources = pending.sources,
+                onChoose = { source -> playEvent(pending.event, source, pending.title) },
+                onDismiss = { selectedSourceSelection = null },
             )
         }
         selectedProduct?.let { product ->
@@ -1168,6 +1176,16 @@ fun JojoTvApp() {
                 subtitle = listOf(event.company, event.date).filter(String::isNotBlank).joinToString(" · "),
                 fightCard = matches,
                 emptyMessage = "O catálogo da JOJO Library ainda não trouxe o card deste show.",
+                onChooseSources = { match ->
+                    if (match.sources.isNotEmpty()) {
+                        selectedSourceSelection = PendingSourceSelection(
+                            event = event,
+                            title = match.title,
+                            subtitle = "${event.company} · ${event.title} · ${event.date}",
+                            sources = match.sources,
+                        )
+                    }
+                },
                 onDismiss = { selectedCardEvent = null },
             )
         }
@@ -2376,6 +2394,7 @@ private fun FightCardDialog(
     subtitle: String,
     fightCard: List<FightCardMatch>,
     emptyMessage: String,
+    onChooseSources: (FightCardMatch) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     ModalScrim(onDismiss) {
@@ -2385,7 +2404,10 @@ private fun FightCardDialog(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    androidx.tv.material3.Text("CARD DE LUTAS", color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    androidx.tv.material3.Text(
+                        if (fightCard.any { it.sources.isNotEmpty() }) "LUTAS INDIVIDUAIS VINCULADAS" else "CARD DE LUTAS",
+                        color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                    )
                     androidx.tv.material3.Text(title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                     if (subtitle.isNotBlank()) androidx.tv.material3.Text(subtitle, color = Muted, fontSize = 13.sp)
                 }
@@ -2404,6 +2426,16 @@ private fun FightCardDialog(
                             androidx.tv.material3.Text(match.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             if (match.participants.isNotBlank() && match.participants != match.title) androidx.tv.material3.Text(match.participants, color = Muted, fontSize = 13.sp)
                             if (match.stipulation.isNotBlank()) androidx.tv.material3.Text(match.stipulation, color = Gold, fontSize = 12.sp)
+                            if (match.sources.isNotEmpty()) {
+                                FocusAction(
+                                    "ASSISTIR LUTA · ESCOLHER FONTE",
+                                    compact = true,
+                                    primary = true,
+                                    onClick = { onChooseSources(match) },
+                                )
+                            } else {
+                                androidx.tv.material3.Text("Sem vídeo individual vinculado a esta luta.", color = Muted, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
