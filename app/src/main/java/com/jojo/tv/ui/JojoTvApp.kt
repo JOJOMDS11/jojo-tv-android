@@ -215,6 +215,8 @@ fun JojoTvApp() {
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedPlayerEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedScheduleEvent by remember { mutableStateOf<ScheduledLiveEvent?>(null) }
+    var scheduleLookupEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
+    var scheduleLookupLoading by remember { mutableStateOf(false) }
     var communitySearchQuery by remember { mutableStateOf("") }
     var selectedProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var checkoutUrl by remember { mutableStateOf("") }
@@ -424,7 +426,7 @@ fun JojoTvApp() {
 
     fun openOfficialPage(url: String) {
         val safe = runCatching { java.net.URI(url) }.getOrNull()
-        if (safe?.scheme != "https" || safe.host.isNullOrBlank() || safe.userInfo != null) {
+        if (safe?.scheme != "https" || safe?.host.isNullOrBlank() || safe?.userInfo != null) {
             busyMessage = "O evento não possui um endereço oficial válido."
             return
         }
@@ -718,6 +720,25 @@ fun JojoTvApp() {
         }
     }
 
+    LaunchedEffect(selectedScheduleEvent?.id) {
+        val scheduled = selectedScheduleEvent ?: run {
+            scheduleLookupEvents = emptyList()
+            scheduleLookupLoading = false
+            return@LaunchedEffect
+        }
+        scheduleLookupEvents = emptyList()
+        scheduleLookupLoading = true
+        try {
+            scheduleLookupEvents = repository.loadCompany(scheduled.company.lowercase())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // O detalhe ainda permite abrir a referência oficial mesmo sem catálogo de vídeo.
+        } finally {
+            scheduleLookupLoading = false
+        }
+    }
+
     LaunchedEffect(selectedCompany, libraryEvents.size) {
         if (selectedCompany == "TODAS") {
             companyEvents = emptyList()
@@ -944,7 +965,7 @@ fun JojoTvApp() {
             )
         }
         selectedScheduleEvent?.let { scheduled ->
-            val allLibraryEvents = (libraryEvents.toList() + companyEvents + fullCatalog).distinctBy { "${it.company}|${it.id}" }
+            val allLibraryEvents = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents).distinctBy { "${it.company}|${it.id}" }
             val playableEvent = allLibraryEvents.firstOrNull { scheduleMatchesEvent(scheduled, it) &&
                 (it.publicPlaybackUrl.isNotBlank() || it.bilibiliUrl.isNotBlank()) }
             val ownedForSchedule = ownedProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) && it.watchEnabled }
@@ -955,6 +976,7 @@ fun JojoTvApp() {
                 playableEvent = playableEvent,
                 ownedProduct = ownedForSchedule,
                 ppvOffer = offerForSchedule,
+                resolvingSources = scheduleLookupLoading,
                 onChoosePlayer = { selectedScheduleEvent = null; selectedPlayerEvent = it },
                 onPlayPpv = { playOwnedProduct(it); selectedScheduleEvent = null },
                 onOpenPpv = { selectedScheduleEvent = null; selectedProduct = productWithCover(it) },
@@ -1450,6 +1472,7 @@ private fun ScheduleEventDetail(
     playableEvent: LibraryEvent?,
     ownedProduct: PpvProduct?,
     ppvOffer: PpvProduct?,
+    resolvingSources: Boolean,
     onChoosePlayer: (LibraryEvent) -> Unit,
     onPlayPpv: (PpvProduct) -> Unit,
     onOpenPpv: (PpvProduct) -> Unit,
@@ -1472,7 +1495,9 @@ private fun ScheduleEventDetail(
                 androidx.tv.material3.Text(event.title, color = White, fontSize = 27.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 androidx.tv.material3.Text("${event.date} · ${event.displayStartTime()} · ${event.timezone}", color = Muted, fontSize = 14.sp)
                 if (event.venue.isNotBlank()) androidx.tv.material3.Text(event.venue, color = Muted, fontSize = 13.sp)
-                if (playableEvent == null && ownedProduct == null) {
+                if (resolvingSources && playableEvent == null) {
+                    StatusLine("Verificando o catálogo completo desta companhia para procurar uma fonte de vídeo compatível…")
+                } else if (playableEvent == null && ownedProduct == null) {
                     StatusLine("Ainda não existe vídeo compatível confirmado para este evento. O card e o status AO VIVO não significam que uma transmissão esteja disponível.")
                 }
                 if (playableEvent != null) {
