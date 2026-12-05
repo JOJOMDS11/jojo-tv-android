@@ -363,6 +363,11 @@ fun PlayerScreen(
         runWebCommand("seek", safeTarget, if (safeTarget >= mediaPosition) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
     }
 
+    // SeekBar é criada uma única vez pela AndroidView; estes estados atualizados evitam
+    // que o listener nativo retenha a duração/posição da primeira composição.
+    val latestMediaDuration = rememberUpdatedState(mediaDuration)
+    val latestSeekWebTo = rememberUpdatedState<(Float) -> Unit> { target -> seekWebTo(target) }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when (grant.type) {
             "mp4", "file", "hls", "dash" -> {
@@ -544,16 +549,18 @@ fun PlayerScreen(
                             isFocusableInTouchMode = true
                             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                                    if (fromUser && mediaDuration > 0f) {
+                                    val duration = latestMediaDuration.value
+                                    if (fromUser && duration > 0f) {
                                         scrubbing = true
-                                        scrubPosition = mediaDuration * progress / 1000f
+                                        scrubPosition = duration * progress / 1000f
                                     }
                                 }
                                 override fun onStartTrackingTouch(seekBar: SeekBar?) { scrubbing = true }
                                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                                    if (mediaDuration > 0f) {
-                                        scrubPosition = mediaDuration * (seekBar?.progress ?: 0) / 1000f
-                                        seekWebTo(scrubPosition)
+                                    val duration = latestMediaDuration.value
+                                    if (duration > 0f) {
+                                        val target = duration * (seekBar?.progress ?: 0) / 1000f
+                                        latestSeekWebTo.value(target)
                                     }
                                     scrubbing = false
                                 }
