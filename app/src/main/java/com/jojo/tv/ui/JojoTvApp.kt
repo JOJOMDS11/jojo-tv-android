@@ -183,6 +183,9 @@ fun JojoTvApp() {
     var onlyPpv by remember { mutableStateOf(false) }
     var companyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var companyLoading by remember { mutableStateOf(false) }
+    var exploreCompany by remember { mutableStateOf("TODAS") }
+    var exploreCompanyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
+    var exploreCompanyLoading by remember { mutableStateOf(false) }
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedSourceSelection by remember { mutableStateOf<PendingSourceSelection?>(null) }
@@ -844,6 +847,26 @@ fun JojoTvApp() {
         }
     }
 
+    LaunchedEffect(destination, exploreCompany) {
+        if (destination != Destination.EXPLORE || exploreCompany == "TODAS") {
+            exploreCompanyEvents = emptyList()
+            exploreCompanyLoading = false
+            return@LaunchedEffect
+        }
+        exploreCompanyLoading = true
+        exploreCompanyEvents = libraryEvents.filter { it.company.equals(exploreCompany, true) }
+        try {
+            val rows = repository.loadCompany(exploreCompany.lowercase())
+            if (rows.isNotEmpty()) exploreCompanyEvents = rows
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            contentError = "Catálogo de $exploreCompany indisponível; usando o índice rápido. ${error.message.orEmpty()}"
+        } finally {
+            exploreCompanyLoading = false
+        }
+    }
+
     LaunchedEffect(selectedCompany, libraryEvents.size) {
         if (selectedCompany == "TODAS") {
             companyEvents = emptyList()
@@ -1020,22 +1043,29 @@ fun JojoTvApp() {
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
                 Destination.EXPLORE -> {
-                    // Lista estável: não refaz a união de milhares de eventos a cada recomposição.
-                    val exploreEvents = remember(libraryEvents.size, companyEvents.size, fullCatalog.size, scheduleLookupEvents.size, catalogRevision) {
-                        (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
+                    // Explorar usa apenas o índice rápido e, quando o usuário escolhe uma empresa,
+                    // carrega só o catálogo dessa companhia. Nunca concatena os 10 catálogos de uma vez.
+                    val exploreEvents = remember(libraryEvents.size, exploreCompanyEvents.size, catalogRevision, exploreCompany) {
+                        (libraryEvents.toList() + exploreCompanyEvents)
                             .distinctBy { "${it.company}|${it.id}" }
+                    }
+                    val exploreProducts = remember(ownedProducts.size, ppvProducts.size, catalogRevision) {
+                        (ownedProducts.toList() + ppvProducts.toList()).distinctBy { it.eventId.ifBlank { it.id } }
                     }
                     CommunityScreen(
                         events = exploreEvents,
-                        products = (ownedProducts.toList() + ppvProducts.toList()),
+                        products = exploreProducts,
                         withCard = ::eventWithPpvCard,
-                        loading = publicRefreshing || libraryEvents.isEmpty(),
+                        loading = publicRefreshing || libraryEvents.isEmpty() || exploreCompanyLoading,
+                        catalogRevision = catalogRevision,
+                        selectedCompany = exploreCompany,
+                        onSelectCompany = { exploreCompany = it; if (it == "TODAS") communitySearchQuery = "" },
                         searchQuery = communitySearchQuery,
                         onSearch = { communitySearchQuery = it },
                         onPlayFight = ::requestFightSources,
-                        refreshing = publicRefreshing,
+                        onOpenEvent = { selectedEvent = eventWithPpvCard(it) },
+                        refreshing = publicRefreshing || exploreCompanyLoading,
                         onRefresh = ::refreshPublicContent,
-                        catalogRevision = catalogRevision,
                     )
                 }
                 Destination.WATCH -> WatchScreen(
