@@ -140,6 +140,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         localStart = row.optString("local_start"),
                         brtStart = row.optString("brt_start"),
                         venue = row.optString("venue"),
+                        location = row.optString("location"),
                         officialUrl = httpsOnly(row.optString("official_url")),
                         status = status,
                         posterUrl = httpsOnly(firstNonBlank(row, "poster", "poster_url", "event_poster_url", "thumbnail", "image_url"))
