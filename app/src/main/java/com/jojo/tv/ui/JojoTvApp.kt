@@ -86,6 +86,7 @@ import com.jojo.tv.data.hasEndedAt
 import com.jojo.tv.data.isOnAirOrToday
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
+import com.jojo.tv.data.LibraryVideoSource
 import com.jojo.tv.data.LibraryRepository
 import com.jojo.tv.data.NetworkApi
 import com.jojo.tv.data.PairingRepository
@@ -126,6 +127,29 @@ private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING
 private data class LiveEntry(val product: PpvProduct, val owned: Boolean, val onAir: Boolean)
 
 private data class LegendaryMatch(val participants: String, val externalRating: String, val event: LibraryEvent)
+
+private data class PendingSourceSelection(
+    val event: LibraryEvent,
+    val title: String,
+    val subtitle: String,
+    val sources: List<LibraryVideoSource>,
+)
+
+/** Catálogos antigos ainda podem trazer o arquivo principal ou o Bilibili em campos separados. */
+private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> {
+    if (sources.isNotEmpty()) return sources
+    return buildList {
+        if (publicPlaybackUrl.isNotBlank()) add(
+            LibraryVideoSource("archive-legacy", "archive", "Internet Archive", publicPlaybackUrl, publicPlaybackType)
+        )
+        if (bilibiliUrl.isNotBlank()) add(
+            LibraryVideoSource(
+                "bilibili-legacy", "bilibili", "Bilibili", bilibiliUrl, "iframe",
+                setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"),
+            )
+        )
+    }
+}
 
 private const val AEW_WORLDS_END_ARTWORK =
     "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
@@ -183,7 +207,7 @@ private val LegendaryMatches = listOf(
     )
 )
 
-private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, COMMUNITY, WATCH, ACCOUNT, PREFERENCES, PAIR }
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
 @Composable
 fun JojoTvApp() {
@@ -213,7 +237,7 @@ fun JojoTvApp() {
     var companyLoading by remember { mutableStateOf(false) }
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
-    var selectedPlayerEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var selectedSourceSelection by remember { mutableStateOf<PendingSourceSelection?>(null) }
     var selectedScheduleEvent by remember { mutableStateOf<ScheduledLiveEvent?>(null) }
     var scheduleLookupEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var scheduleLookupLoading by remember { mutableStateOf(false) }
@@ -235,7 +259,7 @@ fun JojoTvApp() {
     var accountMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
-    var bilibiliEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var newStoreCount by remember { mutableStateOf(0) }
     var playbackBusy by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var fullCatalog by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
@@ -271,6 +295,43 @@ fun JojoTvApp() {
         val next = if (company in favoriteCompanies) favoriteCompanies - company else favoriteCompanies + company
         favoriteCompanies = next
         tvPreferences.edit().putString("favorite_companies", next.sorted().joinToString(",")).apply()
+    }
+
+    fun refreshStoreBadge(products: List<PpvProduct>) {
+        val currentIds = products.map { it.id }.filter(String::isNotBlank).toSet()
+        val previouslySeen = tvPreferences.getStringSet("store_seen_product_ids", null)
+        if (previouslySeen == null) {
+            tvPreferences.edit().putStringSet("store_seen_product_ids", currentIds).apply()
+            newStoreCount = 0
+        } else {
+            newStoreCount = currentIds.count { it !in previouslySeen }
+        }
+    }
+
+    fun markStoreSeen() {
+        val seen = tvPreferences.getStringSet("store_seen_product_ids", emptySet()).orEmpty().toMutableSet()
+        seen += ppvProducts.map { it.id }.filter(String::isNotBlank)
+        tvPreferences.edit().putStringSet("store_seen_product_ids", seen).apply()
+        newStoreCount = 0
+    }
+
+    fun openStore() {
+        markStoreSeen()
+        destination = Destination.STORE
+    }
+
+    fun requestEventSources(event: LibraryEvent) {
+        val sources = event.availableVideoSources()
+        if (sources.isEmpty()) {
+            busyMessage = "Este evento ainda não tem uma fonte de vídeo cadastrada."
+            return
+        }
+        selectedSourceSelection = PendingSourceSelection(
+            event = event,
+            title = event.title,
+            subtitle = "${event.company} · ${event.date}",
+            sources = sources,
+        )
     }
 
     // A large part of the PPV feed has poster_url empty. Reuse the matching
@@ -309,7 +370,11 @@ fun JojoTvApp() {
         .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis) || product.watchEnabled) }
         .sortedByDescending { it.onAir }
     val todaySchedule = liveScheduleEvents.filter { it.isTodayOrActive(nowMillis) }
-    val livePpvCount = liveEntries.count { it.onAir } + todaySchedule.count { it.isLiveAt(nowMillis) }
+    // O número sinaliza shows programados para hoje, mesmo antes do horário da transmissão.
+    val livePpvCount = (
+        liveEntries.map { "${it.product.company}|${it.product.eventDayKey()}|${normalizeArtworkTitle(it.product.title)}" } +
+            todaySchedule.map { "${it.company}|${it.date.take(10)}|${normalizeArtworkTitle(it.title)}" }
+        ).filter { it.count { char -> char == '|' } == 2 }.distinct().size
 
     fun refreshMyAccess() {
         val token = deviceToken ?: return
@@ -356,6 +421,7 @@ fun JojoTvApp() {
                     val freshProducts = repository.loadPpvCatalog()
                     ppvProducts.clear()
                     ppvProducts.addAll(freshProducts)
+                    refreshStoreBadge(freshProducts)
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
                     problems += "loja: ${error.message ?: "falha ao carregar"}"
@@ -397,31 +463,26 @@ fun JojoTvApp() {
         }
     }
 
-    fun playEvent(event: LibraryEvent) {
-        if (event.publicPlaybackUrl.isBlank()) {
-            busyMessage = "Este show ainda não tem vídeo compatível com a TV."
+    fun playEvent(event: LibraryEvent, source: LibraryVideoSource? = null, playbackTitle: String = event.title) {
+        val chosen = source ?: event.availableVideoSources().firstOrNull()
+        if (chosen == null) {
+            busyMessage = "Este show ainda não tem uma fonte de vídeo cadastrada."
             return
         }
         val savedPosition = tvPreferences.getLong("resume_${event.id}", 0L).coerceAtLeast(0L)
-        playbackGrant = PlaybackGrant(title = event.title, type = event.publicPlaybackType, url = event.publicPlaybackUrl, eventId = event.id, startPositionMillis = savedPosition)
+        playbackGrant = PlaybackGrant(
+            title = playbackTitle,
+            type = chosen.playbackType,
+            url = chosen.url,
+            allowedHosts = chosen.allowedHosts,
+            eventId = event.id,
+            startPositionMillis = savedPosition,
+        )
         selectedEvent = null
-        selectedPlayerEvent = null
+        selectedSourceSelection = null
         selectedScheduleEvent = null
+        selectedCardEvent = null
         busyMessage = ""
-    }
-
-    fun openExternalPlayer(event: LibraryEvent) {
-        if (event.publicPlaybackUrl.isBlank()) {
-            busyMessage = "Não existe uma URL direta compatível para abrir em outro player."
-            return
-        }
-        try {
-            val view = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(event.publicPlaybackUrl), "video/*")
-            context.startActivity(Intent.createChooser(view, "Escolher player de vídeo"))
-            selectedPlayerEvent = null
-        } catch (error: Exception) {
-            busyMessage = error.message ?: "Nenhum player externo conseguiu abrir esta fonte."
-        }
     }
 
     fun openOfficialPage(url: String) {
@@ -438,12 +499,13 @@ fun JojoTvApp() {
     }
 
     fun surprise(pool: List<LibraryEvent>) {
-        val options = pool.filter { it.publicPlaybackUrl.isNotBlank() }
+        val options = pool.filter { it.availableVideoSources().isNotEmpty() }
         if (options.isEmpty()) {
-            contentError = "Nenhum show com vídeo disponível para sortear agora."
+            contentError = "Nenhum show com fonte de vídeo disponível para sortear agora."
             return
         }
-        playEvent(options.random())
+        val event = options.random()
+        playEvent(event, event.availableVideoSources().first())
     }
 
     fun startPairing() {
@@ -633,7 +695,7 @@ fun JojoTvApp() {
             libraryEvents.clear()
             libraryEvents.addAll(repository.loadLibrary())
             val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
-            continueWatchingEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.publicPlaybackUrl.isNotBlank() }
+            continueWatchingEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
             continueWatchingPosition = if (continueWatchingEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
         } catch (error: Exception) {
             contentError = "Não foi possível carregar o acervo agora. ${error.message.orEmpty()}"
@@ -641,6 +703,7 @@ fun JojoTvApp() {
         try {
             ppvProducts.clear()
             ppvProducts.addAll(repository.loadPpvCatalog())
+            refreshStoreBadge(ppvProducts.toList())
         } catch (error: Exception) {
             if (contentError.isBlank()) contentError = "A loja PPV não respondeu: ${error.message.orEmpty()}"
         }
@@ -758,11 +821,11 @@ fun JojoTvApp() {
         }
     }
 
-    BackHandler(enabled = selectedEvent != null || selectedPlayerEvent != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
+    BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
         when {
             selectedCardEvent != null -> selectedCardEvent = null
             selectedCardProduct != null -> selectedCardProduct = null
-            selectedPlayerEvent != null -> selectedPlayerEvent = null
+            selectedSourceSelection != null -> selectedSourceSelection = null
             selectedScheduleEvent != null -> selectedScheduleEvent = null
             disconnectConfirm -> disconnectConfirm = false
             else -> {
@@ -818,7 +881,11 @@ fun JojoTvApp() {
                 destination = destination,
                 connected = !deviceToken.isNullOrBlank(),
                 livePpvCount = livePpvCount,
-                onNavigate = { destination = it },
+                newStoreCount = newStoreCount,
+                onNavigate = { target ->
+                    if (target == Destination.STORE) markStoreSeen()
+                    destination = target
+                },
                 onSurprise = { surprise(libraryEvents.toList()) },
                 onConnect = {
                     if (!deviceToken.isNullOrBlank()) destination = Destination.ACCOUNT
@@ -845,12 +912,12 @@ fun JojoTvApp() {
                     ownedProducts = ownedProducts.map(::productWithCover),
                     error = contentError,
                     onOpenEvent = { selectedEvent = it },
-                    onPlay = { playEvent(it) },
+                    onPlay = { requestEventSources(it) },
                     onOpenProduct = { selectedProduct = productWithCover(it) },
                     onSurprise = { surprise(libraryEvents.toList()) },
                     onShowNews = { destination = Destination.NEWS },
                     onShowLibrary = { destination = Destination.LIBRARY },
-                    onShowStore = { destination = Destination.STORE },
+                    onShowStore = ::openStore,
                     onOpenCompany = { company ->
                         selectedCompany = company
                         selectedYear = 0
