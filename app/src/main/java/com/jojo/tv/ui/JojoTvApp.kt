@@ -2281,7 +2281,7 @@ private fun LiveScreen(
                 androidx.tv.material3.Text("PPVs DA LOJA", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             }
             itemsIndexed(entries, key = { _, entry -> "live-${entry.product.id}-${entry.product.eventId}" }) { index, entry ->
-                LiveBanner(entry, index + 1, entries.size, onPlay, onBuy)
+                LiveBanner(entry, index + 1, entries.size, nowMillis, onPlay, onBuy)
             }
             if (!connected) {
                 item {
@@ -2371,10 +2371,16 @@ private fun ScheduleEventCard(
 }
 
 @Composable
-private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, onPlay: (PpvProduct) -> Unit, onBuy: (PpvProduct) -> Unit) {
+private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: Long, onPlay: (PpvProduct) -> Unit, onBuy: (PpvProduct) -> Unit) {
     val product = entry.product
     val compact = total > 1
     val accent = if (entry.onAir) Color(0xFFFF365D) else Gold
+    val schedule = formatEventSchedule(product.eventStartsAt.ifBlank { product.eventDate }, product.eventTime, nowMillis)
+    val startRaw = product.eventStartsAt.ifBlank {
+        product.eventDate.take(10) + product.eventTime.takeIf { it.isNotBlank() }?.let { "T${it.take(5)}:00" }.orEmpty()
+    }
+    val eventStart = parsePpvTimestamp(startRaw)
+    val canWatchNow = entry.owned && (product.liveNow || (eventStart != null && nowMillis >= eventStart))
     Box(
         Modifier.fillMaxWidth().height(if (compact) 120.dp else 158.dp).clip(RoundedCornerShape(20.dp))
             .background(Brush.horizontalGradient(listOf(if (entry.onAir) Color(0xFF5B102A) else Color(0xFF3A2C12), Color(0xFF35113C), Color(0xFF1B1530))))
@@ -2400,20 +2406,28 @@ private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, onPlay: (Ppv
                     color = White, fontSize = if (compact) 20.sp else 25.sp, fontWeight = FontWeight.Black,
                     maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 )
+                androidx.tv.material3.Text(
+                    "${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()} · ${schedule.countdown}",
+                    color = Gold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
                 if (!compact) {
                     androidx.tv.material3.Text(
-                        if (entry.owned) "Sua compra foi confirmada. Entre agora para assistir pelo player JOJO WATCH."
-                        else "Compre pelo celular para assistir, ou use JÁ COMPREI se o pagamento já foi confirmado.",
+                        when {
+                            canWatchNow -> "Sua compra foi confirmada. Reprodução liberada pelo JOJO WATCH."
+                            entry.owned -> "Sua compra foi confirmada. O botão de assistir será liberado no horário do evento."
+                            else -> "Compre pelo celular para ter acesso quando a transmissão começar."
+                        },
                         color = Color(0xFFFFE6EB), fontSize = 13.sp, maxLines = 2,
                     )
                 }
             }
-            if (entry.owned) {
+            if (entry.owned && canWatchNow) {
                 FocusAction("ASSISTIR AGORA", primary = true, onClick = { onPlay(product) })
+            } else if (entry.owned) {
+                Tag("LIBERA NO HORÁRIO", Gold)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FocusAction("COMPRAR", primary = true, compact = true, onClick = { onBuy(product) })
-                    FocusAction("JÁ COMPREI · ACESSAR", compact = true, onClick = { onPlay(product) })
                 }
             }
         }
