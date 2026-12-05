@@ -847,21 +847,59 @@ fun JojoTvApp() {
         }
     }
 
-    LaunchedEffect(destination, exploreCompany) {
-        if (destination != Destination.EXPLORE || exploreCompany == "TODAS") {
+    LaunchedEffect(destination, exploreCompany, catalogRevision) {
+        if (destination != Destination.EXPLORE) {
             exploreCompanyEvents = emptyList()
             exploreCompanyLoading = false
             return@LaunchedEffect
         }
+
         exploreCompanyLoading = true
-        exploreCompanyEvents = libraryEvents.filter { it.company.equals(exploreCompany, true) }
+        val indexedFights = linkedMapOf<String, LibraryEvent>()
+        val problems = mutableListOf<String>()
         try {
-            val rows = repository.loadCompany(exploreCompany.lowercase())
-            if (rows.isNotEmpty()) exploreCompanyEvents = rows
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            contentError = "Catálogo de $exploreCompany indisponível; usando o índice rápido. ${error.message.orEmpty()}"
+            if (exploreCompany == "TODAS") {
+                // O índice rápido da Home é recente. Para o Explorar, percorremos os
+                // catálogos históricos de todas as companhias e guardamos só eventos com card.
+                libraryEvents.filter { it.fightCard.isNotEmpty() }.forEach { event ->
+                    indexedFights["${event.company}|${event.id}"] = event
+                }
+                exploreCompanyEvents = indexedFights.values.toList()
+
+                for (company in CatalogCompanies) {
+                    try {
+                        val rows = repository.loadCompany(company.lowercase())
+                        rows.asSequence()
+                            .filter { it.fightCard.isNotEmpty() }
+                            .forEach { event ->
+                                indexedFights.putIfAbsent("${event.company}|${event.id}", event)
+                            }
+                        // Publica os resultados progressivamente sem manter os catálogos completos na RAM.
+                        exploreCompanyEvents = indexedFights.values.toList()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        problems += company
+                    }
+                }
+                if (problems.isNotEmpty()) {
+                    contentError = "Explorar carregado parcialmente. Catálogos indisponíveis: ${problems.joinToString(", ")}."
+                }
+            } else {
+                exploreCompanyEvents = libraryEvents.filter {
+                    it.company.equals(exploreCompany, true) && it.fightCard.isNotEmpty()
+                }
+                try {
+                    val rows = repository.loadCompany(exploreCompany.lowercase())
+                    if (rows.isNotEmpty()) {
+                        exploreCompanyEvents = rows.filter { it.fightCard.isNotEmpty() }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    contentError = "Catálogo de $exploreCompany indisponível; mostrando os cards já carregados. ${error.message.orEmpty()}"
+                }
+            }
         } finally {
             exploreCompanyLoading = false
         }
@@ -1045,10 +1083,8 @@ fun JojoTvApp() {
                 Destination.EXPLORE -> {
                     // Explorar usa apenas o índice rápido e, quando o usuário escolhe uma empresa,
                     // carrega só o catálogo dessa companhia. Nunca concatena os 10 catálogos de uma vez.
-                    val exploreEvents = remember(libraryEvents.size, exploreCompanyEvents.size, catalogRevision, exploreCompany) {
-                        (libraryEvents.toList() + exploreCompanyEvents)
-                            .distinctBy { "${it.company}|${it.id}" }
-                    }
+                    val exploreEvents = (libraryEvents.toList() + exploreCompanyEvents)
+                        .distinctBy { "${it.company}|${it.id}" }
                     val exploreProducts = remember(ownedProducts.size, ppvProducts.size, catalogRevision) {
                         (ownedProducts.toList() + ppvProducts.toList()).distinctBy { it.eventId.ifBlank { it.id } }
                     }
@@ -1730,12 +1766,13 @@ private fun CommunityScreen(
 ) {
     var selectedShow by remember(selectedCompany) { mutableStateOf("TODAS") }
     var selectedYear by remember(selectedCompany) { mutableStateOf(0) }
-    var onlyVideo by remember { mutableStateOf(true) }
+    // No Explorar, card histórico também é relevante sem gravação vinculada.
+    var onlyVideo by remember { mutableStateOf(false) }
     var oldestFirst by remember { mutableStateOf(false) }
     var pageIndex by remember { mutableStateOf(0) }
 
     // Indexa os cards, mas carrega apenas o catálogo da companhia escolhida.
-    val indexKey = "${selectedCompany}|${events.size}|${products.size}|${catalogRevision}"
+    val indexKey = "${selectedCompany}|${events.hashCode()}|${products.size}|${catalogRevision}"
     val index by produceState(ExploreIndex(), indexKey) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(events, products, withCard) }
     }
@@ -1872,7 +1909,7 @@ private fun CommunityScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("EXPLORAR", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "Lutas dos cards da Biblioteca · filtros por companhia, programa, ano e vídeo",
+                        "Lutas históricas e lendárias dos cards da Biblioteca · filtros por companhia, programa, ano e vídeo",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
