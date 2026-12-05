@@ -3292,7 +3292,7 @@ private fun ppvCanWatchNow(product: PpvProduct, nowMillis: Long): Boolean {
         val day = product.eventDate.take(10)
         val clock = product.eventTime.trim().take(5)
         if (day.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && clock.matches(Regex("\\d{2}:\\d{2}"))) {
-            "\${day}T\${clock}:00"
+            day + "T" + clock + ":00"
         } else if (product.eventDate.contains('T')) product.eventDate else ""
     }
     val start = parsePpvTimestamp(startRaw) ?: return false
