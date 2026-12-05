@@ -243,10 +243,21 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
     }
 
-    suspend fun requestPlayback(eventId: String, deviceToken: String): PlaybackGrant {
-        // This device endpoint is intentionally a new backend contract. It must validate
-        // the linked member's entitlement before returning a short-lived playback grant.
-        val data = api.get("${NetworkApi.PPV_API}/api/tv/watch/${eventId.encodePathSegment()}", deviceToken)
+    suspend fun requestPlayback(
+        eventId: String,
+        deviceToken: String,
+        resumeSessionToken: String = "",
+    ): PlaybackGrant {
+        // The server resumes this same device/event session when its last heartbeat
+        // is within the four-minute grace window. No new session slot is consumed.
+        val resumeHeaders = if (resumeSessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$"))) {
+            mapOf("X-JOJO-WATCH-SESSION" to resumeSessionToken)
+        } else emptyMap()
+        val data = api.get(
+            "${NetworkApi.PPV_API}/api/tv/watch/${eventId.encodePathSegment()}",
+            deviceToken,
+            resumeHeaders,
+        )
         val player = data.optJSONObject("player") ?: throw IllegalStateException("O JOJO WATCH não liberou um player para este evento.")
         val type = player.optString("type").lowercase()
         require(type in setOf("mp4", "file", "hls", "dash", "iframe")) { "Formato de player não suportado." }
@@ -262,9 +273,16 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             url = url,
             allowedHosts = allowed,
             sessionToken = data.optString("session_token"),
+            eventId = eventId,
         ).also {
-            require(it.sessionToken.length >= 40) { "A API não retornou uma sessão JOJO WATCH válida." }
+            require(it.sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$"))) { "A API não retornou uma sessão JOJO WATCH válida." }
         }
+    }
+
+    suspend fun heartbeatPlayback(sessionToken: String, deviceToken: String) {
+        require(sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$"))) { "Sessão de reprodução inválida." }
+        val body = JSONObject().put("session_token", sessionToken)
+        api.post("${NetworkApi.PPV_API}/api/tv/watch/heartbeat", body, deviceToken)
     }
 
     suspend fun closePlayback(sessionToken: String, deviceToken: String) {

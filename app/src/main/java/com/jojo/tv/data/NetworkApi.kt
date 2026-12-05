@@ -23,11 +23,18 @@ class NetworkApi {
         .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
-    suspend fun get(url: String, bearer: String? = null): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun get(
+        url: String,
+        bearer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store")
         if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
+        extraHeaders.forEach { (name, value) ->
+            if (name.isNotBlank() && value.isNotBlank()) builder.header(name, value)
+        }
         execute(builder.build())
     }
 

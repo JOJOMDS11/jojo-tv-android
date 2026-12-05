@@ -129,6 +129,7 @@ data class PlaybackGrant(
     val url: String,
     val allowedHosts: Set<String> = emptySet(),
     val sessionToken: String = "",
+    val eventId: String = "",
 )
 
 data class ApiResult<T>(val value: T? = null, val error: String? = null) {

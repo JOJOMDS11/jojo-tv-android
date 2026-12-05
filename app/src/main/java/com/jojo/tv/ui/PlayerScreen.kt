@@ -143,9 +143,36 @@ private fun overlayScript(hide: Boolean, focus: Boolean): String =
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-fun PlayerScreen(grant: PlaybackGrant, onExit: () -> Unit) {
+fun PlayerScreen(
+    grant: PlaybackGrant,
+    onExit: () -> Unit,
+    onHeartbeat: suspend () -> Unit,
+    onDeviceRevoked: () -> Unit,
+    onSessionExpired: () -> Unit,
+) {
     BackHandler(onBack = onExit)
     val context = LocalContext.current
+
+    LaunchedEffect(grant.sessionToken) {
+        if (!grant.sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$"))) return@LaunchedEffect
+        while (true) {
+            delay(30_000)
+            try {
+                onHeartbeat()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: com.jojo.tv.data.ApiException) {
+                when (error.status) {
+                    401 -> { onDeviceRevoked(); return@LaunchedEffect }
+                    410 -> { onSessionExpired(); return@LaunchedEffect }
+                    else -> Unit // network/5xx: retry on the next heartbeat
+                }
+            } catch (_: Exception) {
+                // A temporary outage must not tear down a working stream; the server
+                // applies its four-minute idle grace and the next pulse will retry.
+            }
+        }
+    }
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)

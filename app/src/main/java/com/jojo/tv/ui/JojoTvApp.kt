@@ -248,8 +248,9 @@ fun JojoTvApp() {
     fun closeCurrentPlayback() {
         val active = playbackGrant
         playbackGrant = null
+        if (active != null) vault.clearWatchSession(active.eventId)
         val device = deviceToken
-        if (active != null && active.sessionToken.length >= 40 && !device.isNullOrBlank()) {
+        if (active != null && active.sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$")) && !device.isNullOrBlank()) {
             scope.launch { runCatching { repository.closePlayback(active.sessionToken, device) } }
         }
     }
@@ -405,7 +406,17 @@ fun JojoTvApp() {
                 busyMessage = "Validando seu acesso no JOJO WATCH…"
                 try {
                     val eventId = product.eventId.ifBlank { throw IllegalStateException("Este produto não possui um evento vinculado para reprodução.") }
-                    playbackGrant = repository.requestPlayback(eventId, token)
+                    val resumeToken = vault.readWatchSession(eventId).orEmpty()
+                    val grant = repository.requestPlayback(eventId, token, resumeToken)
+                    try {
+                        // Commit before opening the player so an app crash/restart can resume
+                        // this exact TV/event session instead of consuming another viewer slot.
+                        vault.saveWatchSession(eventId, grant.sessionToken)
+                    } catch (storageError: Exception) {
+                        runCatching { repository.closePlayback(grant.sessionToken, token) }
+                        throw storageError
+                    }
+                    playbackGrant = grant
                     busyMessage = ""
                 } catch (error: Exception) {
                     busyMessage = error.message ?: "O JOJO WATCH não conseguiu liberar este conteúdo."
@@ -507,8 +518,10 @@ fun JojoTvApp() {
                 }
             } catch (error: ApiException) {
                 if (error.status == 401) {
-                    accountMessage = "A conexão desta TV expirou. Vincule novamente sua conta."
+                    accountMessage = "Esta TV foi substituída por outro aparelho. Conecte-a novamente se quiser usá-la."
                     ownedProducts.clear()
+                    if (!deviceToken.isNullOrBlank()) disconnectThisTv()
+                    break
                 } else if (error.status == 404 || error.status == 405) {
                     accountMessage = "O JOJO WATCH ainda aguarda a ativação da API de TV na JOJOVendas."
                 }
@@ -553,7 +566,21 @@ fun JojoTvApp() {
 
     Box(Modifier.fillMaxSize().background(Ink)) {
         if (playbackGrant != null) {
-            PlayerScreen(grant = playbackGrant!!, onExit = ::closeCurrentPlayback)
+            val activeGrant = playbackGrant!!
+            PlayerScreen(
+                grant = activeGrant,
+                onExit = ::closeCurrentPlayback,
+                onHeartbeat = {
+                    val token = deviceToken
+                    if (token.isNullOrBlank()) throw ApiException(401, "Esta TV foi desvinculada.")
+                    repository.heartbeatPlayback(activeGrant.sessionToken, token)
+                },
+                onDeviceRevoked = ::disconnectThisTv,
+                onSessionExpired = {
+                    closeCurrentPlayback()
+                    busyMessage = "A sessão deste PPV expirou por inatividade. Abra o evento novamente."
+                },
+            )
         } else Column(Modifier.fillMaxSize()) {
             TopBar(
                 destination = destination,
