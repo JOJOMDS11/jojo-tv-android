@@ -1493,7 +1493,10 @@ private fun NewsScreen(
     val recentEvents = remember(events.size, catalogRevision) {
         events.asSequence()
             .filter(::isDisplayableEventTitle)
-            .filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+            .filter { event ->
+                event.thumbnail.isNotBlank() &&
+                    (event.availableVideoSources().isNotEmpty() || event.fightCard.any { it.sources.isNotEmpty() })
+            }
             .filter { event ->
                 val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
                     runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
@@ -1506,10 +1509,13 @@ private fun NewsScreen(
     val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList()) { it } }
     }
-    val latest = recentEvents.take(24)
+    val latest = recentEvents.filter { it.availableVideoSources().isNotEmpty() }.take(24)
     val latestFights = remember(fightIndex) {
         fightIndex.fights
-            .filter { it.event.thumbnail.isNotBlank() && it.event.availableVideoSources().isNotEmpty() }
+            .filter {
+                it.event.thumbnail.isNotBlank() &&
+                    (it.match.sources.isNotEmpty() || it.event.availableVideoSources().isNotEmpty())
+            }
             .sortedWith(compareByDescending<FightRef> { it.event.addedAtMillis }.thenByDescending { it.event.date })
             .take(40)
     }
@@ -1697,7 +1703,12 @@ private fun CommunityScreen(
     val index by produceState(ExploreIndex(), signature) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(events, products, withCard) }
     }
-    val allVideoFights = remember(index) { index.fights.filter { it.event.thumbnail.isNotBlank() && it.event.availableVideoSources().isNotEmpty() } }
+    val allVideoFights = remember(index) {
+        index.fights.filter {
+            it.event.thumbnail.isNotBlank() &&
+                (it.match.sources.isNotEmpty() || it.event.availableVideoSources().isNotEmpty())
+        }
+    }
     var refreshOffset by remember { mutableStateOf(0) }
     val visibleFights = remember(allVideoFights, refreshOffset) {
         if (allVideoFights.isEmpty()) emptyList() else (0 until minOf(6, allVideoFights.size)).map { allVideoFights[(it + refreshOffset) % allVideoFights.size] }
