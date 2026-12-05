@@ -55,6 +55,24 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         return result
     }
 
+    private fun mergeFeedEvent(primary: LibraryEvent, extra: LibraryEvent): LibraryEvent {
+        val sources = (primary.sources + extra.sources).distinctBy { it.url }
+        return primary.copy(
+            thumbnail = primary.thumbnail.ifBlank { extra.thumbnail },
+            description = primary.description.ifBlank { extra.description },
+            publicPlaybackUrl = primary.publicPlaybackUrl.ifBlank { extra.publicPlaybackUrl },
+            publicPlaybackType = primary.publicPlaybackType.ifBlank { extra.publicPlaybackType },
+            hasExternalSources = primary.hasExternalSources || extra.hasExternalSources || sources.isNotEmpty(),
+            fightCard = primary.fightCard.ifEmpty { extra.fightCard },
+            bilibiliUrl = primary.bilibiliUrl.ifBlank { extra.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() } },
+            sources = sources,
+            venue = primary.venue.ifBlank { extra.venue },
+            location = primary.location.ifBlank { extra.location },
+            officialUrl = primary.officialUrl.ifBlank { extra.officialUrl },
+            addedAtMillis = maxOf(primary.addedAtMillis, extra.addedAtMillis),
+        )
+    }
+
     /** Limpa os caches locais para que a atualização manual leia os JSONs publicados novamente. */
     fun invalidateCaches() {
         companyCache.clear()
@@ -106,10 +124,19 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
             )
         }.toMutableList()
-        val known = enriched.map { "${it.company.lowercase()}|${it.date.take(10)}|${normalizeEventTitle(it.title)}" }.toMutableSet()
-        feed.extras.filter { it.date.take(10) >= recentCutoff || it.sources.isNotEmpty() }.forEach { event ->
-            val key = "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
-            if (known.add(key)) enriched += event
+        val indexByKey = enriched.indices.associateBy { index ->
+            val event = enriched[index]
+            "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
+        }.toMutableMap()
+        feed.extras.forEach { extra ->
+            val key = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
+            val existingIndex = indexByKey[key]
+            if (existingIndex != null) {
+                enriched[existingIndex] = mergeFeedEvent(enriched[existingIndex], extra)
+            } else if (extra.date.take(10) >= recentCutoff || extra.sources.isNotEmpty()) {
+                indexByKey[key] = enriched.size
+                enriched += extra
+            }
         }
         return sortNewsEvents(enriched)
     }
@@ -245,11 +272,22 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
                 bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
             )
+        }.toMutableList()
+        val indexByKey = enriched.indices.associateBy { index ->
+            val event = enriched[index]
+            "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
+        }.toMutableMap()
+        feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }.forEach { extra ->
+            val eventKey = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
+            val existingIndex = indexByKey[eventKey]
+            if (existingIndex != null) {
+                enriched[existingIndex] = mergeFeedEvent(enriched[existingIndex], extra)
+            } else {
+                indexByKey[eventKey] = enriched.size
+                enriched += extra
+            }
         }
-        val knownKeys = enriched.map { "${it.company.lowercase()}|${it.date.take(10)}|${normalizeEventTitle(it.title)}" }.toSet()
-        val extras = feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }
-            .filter { "${it.company.lowercase()}|${it.date.take(10)}|${normalizeEventTitle(it.title)}" !in knownKeys }
-        val sorted = sortEvents(enriched + extras)
+        val sorted = sortEvents(enriched)
         companyCache[key] = sorted
         return sorted
     }
