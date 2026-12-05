@@ -2438,6 +2438,25 @@ private fun LiveScreen(
             val fields = key.split('|')
             fields.size == 3 && fields[1].isNotBlank() && fields[2].isNotBlank()
         }.distinct().size
+    val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis))
+    val programmingEvents = scheduleEvents
+        .filter { event ->
+            val date = event.date.take(10)
+            date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && date >= todayKey
+        }
+        .distinctBy { it.company + "|" + it.date.take(10) + "|" + normalizeArtworkTitle(it.title) }
+        .sortedWith(
+            compareBy<ScheduledLiveEvent> { it.date.take(10) }
+                .thenBy { it.startsAt.ifBlank { it.localStart } }
+                .thenBy { it.title }
+        )
+    val scheduleCompanies = programmingEvents.map { it.company.uppercase(Locale.ROOT) }.distinct().sorted()
+    var selectedScheduleCompany by remember { mutableStateOf("TODAS") }
+    val visibleProgrammingEvents = if (selectedScheduleCompany == "TODAS") {
+        programmingEvents
+    } else {
+        programmingEvents.filter { it.company.equals(selectedScheduleCompany, true) }
+    }
     val hasAnything = entries.isNotEmpty() || todaysEvents.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -2462,11 +2481,47 @@ private fun LiveScreen(
             }
         }
         if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
-        if (todaysEvents.isNotEmpty()) {
-            item {
-                androidx.tv.material3.Text("AGENDA OFICIAL DE HOJE", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("PROGRAMAÇÃO", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text(
+                        "Todos os eventos de hoje e futuros, organizados por companhia. A data é a data local do evento.",
+                        color = Muted, fontSize = 13.sp,
+                    )
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    item {
+                        FocusAction(
+                            "TODAS",
+                            selected = selectedScheduleCompany == "TODAS",
+                            compact = true,
+                            onClick = { selectedScheduleCompany = "TODAS" },
+                        )
+                    }
+                    items(scheduleCompanies, key = { "schedule-company-" + it }) { company ->
+                        FocusAction(
+                            company,
+                            selected = selectedScheduleCompany == company,
+                            compact = true,
+                            onClick = { selectedScheduleCompany = company },
+                        )
+                    }
+                }
             }
-            items(todaysEvents, key = { "live-schedule-${it.company}-${it.date}-${normalizeArtworkTitle(it.title)}" }) { event ->
+        }
+        if (visibleProgrammingEvents.isEmpty()) {
+            item {
+                EmptyRail(
+                    if (programmingEvents.isEmpty()) {
+                        "Nenhum evento futuro foi encontrado na programação oficial."
+                    } else {
+                        "Nenhum evento futuro de " + selectedScheduleCompany + ".",
+                    }
+                )
+            }
+        } else {
+            items(visibleProgrammingEvents, key = { "program-" + it.id }) { event ->
                 ScheduleEventCard(event, nowMillis, onOpenSchedule)
             }
         }
@@ -2528,11 +2583,17 @@ private fun ScheduleEventCard(
                     androidx.tv.material3.Text(
                         run {
                             val start = event.startsAtMillis()
+                            val eventDate = event.date.take(10)
+                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis))
                             when {
                                 onAir -> "● AO VIVO"
-                                start != null && start > nowMillis -> "HOJE · ${event.displayStartTime()}"
-                                start != null || !event.isTodayOrActive(nowMillis) -> "ENCERRADO"
-                                else -> "HOJE" + event.displayStartTime().takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                start != null && start > nowMillis ->
+                                    if (eventDate == today) "HOJE · " + event.displayStartTime() else "PROGRAMADO"
+                                start != null -> "ENCERRADO"
+                                eventDate > today -> "PROGRAMADO"
+                                eventDate == today ->
+                                    "HOJE" + event.displayStartTime().takeIf { it.isNotBlank() }?.let { " · " + it }.orEmpty()
+                                else -> "ENCERRADO"
                             }
                         },
                         color = if (onAir) White else Ink, fontSize = 12.sp, fontWeight = FontWeight.Black,
@@ -2547,14 +2608,19 @@ private fun ScheduleEventCard(
             val details = listOf(event.venue, event.status.replace('_', ' ')).filter { it.isNotBlank() }.joinToString(" · ")
             if (details.isNotBlank()) androidx.tv.material3.Text(details, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val start = event.startsAtMillis()
-            val dateLabel = runCatching { SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR")).format(SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(event.date.take(10))!!) }.getOrDefault(event.date.take(10))
+            // Usa a data civil publicada no catálogo, sem converter o dia japonês para o fuso da TV.
+            val rawDate = event.date.take(10)
+            val dateLabel = if (rawDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+                rawDate.substring(8, 10) + "/" + rawDate.substring(5, 7) + "/" + rawDate.substring(0, 4)
+            } else rawDate
+            val timeLabel = event.displayStartTime().ifBlank { "Horário a confirmar" }
             val countdown = when {
                 onAir -> "TRANSMISSÃO EM ANDAMENTO"
-                start == null -> "Horário ainda não informado"
+                start == null -> "Horário a confirmar"
                 start > nowMillis -> scheduleCountdown(start - nowMillis)
                 else -> "Evento encerrado"
             }
-            androidx.tv.material3.Text("$dateLabel · ${event.displayStartTime().ifBlank { "Horário não informado" }} · $countdown", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            androidx.tv.material3.Text(dateLabel + " · " + timeLabel + " · " + countdown, color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             androidx.tv.material3.Text(
                 "Abra para ver os detalhes e as opções que realmente estão disponíveis.",
                 color = Color(0xFFE8DFF2), fontSize = 12.sp, maxLines = 2,
