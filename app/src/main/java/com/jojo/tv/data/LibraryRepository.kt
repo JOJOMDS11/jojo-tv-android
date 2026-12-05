@@ -105,14 +105,17 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         // A lista pública da Oracle contém somente IDs aprovados; nenhuma sessão ou credencial.
         // O host HTTPS vem do monitor_api.json publicado junto ao feed, não é configurado no app.
         try {
-            val config = api.get("${NetworkApi.LIBRARY_BASE}/config/monitor_api.json?tv_refresh=${System.currentTimeMillis()}")
+            val config = api.get(
+                "${NetworkApi.LIBRARY_BASE}/config/monitor_api.json?tv_refresh=${System.currentTimeMillis()}",
+                timeoutSeconds = 8L,
+            )
             val apiBase = httpsOnly(config.optString("apiBase")).trimEnd('/')
             val apiUri = runCatching { java.net.URI(apiBase) }.getOrNull()
             val apiHost = apiUri?.host?.lowercase().orEmpty()
             if (apiUri?.scheme == "https" && apiUri.rawUserInfo == null &&
                 apiUri.rawQuery == null && apiUri.rawFragment == null &&
                 apiUri.rawPath.orEmpty().isEmpty() && apiHost.endsWith(".ts.net")) {
-                val rows = api.get("$apiBase/api/jojo-monitor/approved").optJSONArray("approved")
+                val rows = api.get("$apiBase/api/jojo-monitor/approved", timeoutSeconds = 7L).optJSONArray("approved")
                 if (rows != null) for (index in 0 until rows.length()) {
                     val row = rows.optJSONObject(index) ?: continue
                     val eventId = row.optString("eventId").trim()
