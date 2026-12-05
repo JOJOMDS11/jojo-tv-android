@@ -79,6 +79,9 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.jojo.tv.data.AppUpdate
 import com.jojo.tv.data.AppUpdater
 import com.jojo.tv.data.FightCardMatch
+import com.jojo.tv.data.eventDayKey
+import com.jojo.tv.data.hasEndedAt
+import com.jojo.tv.data.isOnAirOrToday
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
 import com.jojo.tv.data.LibraryRepository
@@ -112,6 +115,9 @@ private val Gold = Color(0xFFE9C349)
 private val CatalogCompanies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
 
 private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING, ERROR }
+
+/** Uma linha da aba AO VIVO: o PPV, se esta conta já comprou e se está realmente no ar. */
+private data class LiveEntry(val product: PpvProduct, val owned: Boolean, val onAir: Boolean)
 
 private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
@@ -188,10 +194,19 @@ fun JojoTvApp() {
     }
 
     val livePpvCount = ownedProducts.count { it.watchEnabled && it.isLiveAt(nowMillis) }
-    // Ao vivo na loja (ainda não comprados) também chamam atenção na aba AO VIVO.
-    val ownedEventKeys = ownedProducts.map { it.eventId.ifBlank { it.id } }.toSet()
-    val storeLiveProducts = ppvProducts.filter { it.isLiveAt(nowMillis) && it.eventId.ifBlank { it.id } !in ownedEventKeys }
-    val liveCount = livePpvCount + storeLiveProducts.size
+    // AO VIVO lista o PPV do momento mesmo sem compra: comprado => assistir; não comprado => comprar (ou "já comprei").
+    val liveEntries: List<LiveEntry> = (
+        ownedProducts.map { productWithCover(it) to true } + ppvProducts.map { productWithCover(it) to false }
+        )
+        .groupBy { (product, _) -> product.eventId.ifBlank { product.id } }
+        .map { (_, group) -> group.firstOrNull { it.second } ?: group.first() }
+        .filter { (product, owned) ->
+            product.isOnAirOrToday(nowMillis) ||
+                (owned && product.watchEnabled && product.eventDayKey().isBlank() && !product.hasEndedAt(nowMillis))
+        }
+        .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis) || product.watchEnabled) }
+        .sortedByDescending { it.onAir }
+    val liveCount = liveEntries.count { it.onAir }
 
     fun toggleFavoriteCompany(company: String) {
         val next = if (company in favoriteCompanies) favoriteCompanies - company else favoriteCompanies + company
@@ -613,12 +628,11 @@ fun JojoTvApp() {
                     onOpenStoreQr = { showStoreQr = true },
                 )
                 Destination.LIVE -> LiveScreen(
-                    ownedLive = ownedProducts.map(::productWithCover).filter { it.watchEnabled && it.isLiveAt(nowMillis) },
-                    storeLive = storeLiveProducts.map(::productWithCover),
+                    entries = liveEntries,
                     connected = !deviceToken.isNullOrBlank(),
                     busyMessage = busyMessage,
                     onPlay = ::playOwnedProduct,
-                    onOpenProduct = { selectedProduct = productWithCover(it) },
+                    onBuy = { selectedProduct = productWithCover(it) },
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                     onRefresh = ::refreshMyAccess,
                     onOpenWatch = { destination = Destination.WATCH },
@@ -1259,18 +1273,16 @@ private fun WatchScreen(
 
 @Composable
 private fun LiveScreen(
-    ownedLive: List<PpvProduct>,
-    storeLive: List<PpvProduct>,
+    entries: List<LiveEntry>,
     connected: Boolean,
     busyMessage: String,
     onPlay: (PpvProduct) -> Unit,
-    onOpenProduct: (PpvProduct) -> Unit,
+    onBuy: (PpvProduct) -> Unit,
     onPair: () -> Unit,
     onRefresh: () -> Unit,
     onOpenWatch: () -> Unit,
 ) {
-    val owned = ownedLive.groupBy { it.eventId.ifBlank { it.id } }.values.map { it.first() }
-    val total = owned.size + storeLive.size
+    val onAirCount = entries.count { it.onAir }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -1281,39 +1293,31 @@ private fun LiveScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("AO VIVO AGORA", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
                     androidx.tv.material3.Text(
-                        if (total > 0) "$total transmissão(ões) acontecendo agora" else "Nenhuma transmissão acontecendo no momento",
-                        color = if (total > 0) Color(0xFFFF7A93) else Muted, fontSize = 15.sp,
+                        when {
+                            onAirCount > 0 -> "$onAirCount transmissão(ões) no ar agora"
+                            entries.isNotEmpty() -> "PPV de hoje · a transmissão abre no horário do evento"
+                            else -> "Nenhuma transmissão acontecendo no momento"
+                        },
+                        color = if (onAirCount > 0) Color(0xFFFF7A93) else Muted, fontSize = 15.sp,
                     )
                 }
                 if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
             }
         }
-        if (owned.isNotEmpty()) {
-            // Um banner (e um botão) para cada transmissão ao vivo comprada.
-            itemsIndexed(owned, key = { _, product -> "live-${product.id}-${product.eventId}" }) { index, product ->
-                LiveBanner(product, index + 1, owned.size, onPlay)
-            }
-        }
         if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
-        if (storeLive.isNotEmpty()) {
-            item { androidx.tv.material3.Text("AO VIVO NA LOJA · compre para assistir", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(storeLive, key = { "live-store-${it.id}-${it.eventId}" }) {
-                        ProductCard(it, Modifier.width(270.dp), owned = false, live = true, onClick = onOpenProduct)
+        if (entries.isNotEmpty()) {
+            itemsIndexed(entries, key = { _, entry -> "live-${entry.product.id}-${entry.product.eventId}" }) { index, entry ->
+                LiveBanner(entry, index + 1, entries.size, onPlay, onBuy)
+            }
+            if (!connected) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StatusLine("Já comprou? Conecte esta TV à conta que fez a compra para assistir.")
+                        FocusAction("CONECTAR PELO CELULAR", accent = true, onClick = onPair)
                     }
                 }
             }
-        }
-        if (!connected && owned.isEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatusLine("Conecte a TV à conta que realizou a compra para assistir ao que está ao vivo.")
-                    FocusAction("CONECTAR PELO CELULAR", accent = true, onClick = onPair)
-                }
-            }
-        }
-        if (total == 0) {
+        } else {
             item {
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1331,22 +1335,27 @@ private fun LiveScreen(
 }
 
 @Composable
-private fun LiveBanner(product: PpvProduct, position: Int, total: Int, onOpen: (PpvProduct) -> Unit) {
+private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, onPlay: (PpvProduct) -> Unit, onBuy: (PpvProduct) -> Unit) {
+    val product = entry.product
     val compact = total > 1
+    val accent = if (entry.onAir) Color(0xFFFF365D) else Gold
     Box(
-        Modifier.fillMaxWidth().height(if (compact) 116.dp else 158.dp).clip(RoundedCornerShape(20.dp))
-            .background(Brush.horizontalGradient(listOf(Color(0xFF5B102A), Color(0xFF35113C), Color(0xFF1B1530))))
-            .border(2.dp, Color(0xFFFF365D), RoundedCornerShape(20.dp))
+        Modifier.fillMaxWidth().height(if (compact) 120.dp else 158.dp).clip(RoundedCornerShape(20.dp))
+            .background(Brush.horizontalGradient(listOf(if (entry.onAir) Color(0xFF5B102A) else Color(0xFF3A2C12), Color(0xFF35113C), Color(0xFF1B1530))))
+            .border(2.dp, accent, RoundedCornerShape(20.dp))
             .padding(horizontal = 24.dp, vertical = if (compact) 12.dp else 18.dp),
     ) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFE51D48)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                        androidx.tv.material3.Text("● AO VIVO", color = White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (entry.onAir) Color(0xFFE51D48) else Gold).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                        androidx.tv.material3.Text(
+                            if (entry.onAir) "● AO VIVO" else "HOJE" + product.eventTime.take(5).takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                            color = if (entry.onAir) White else Ink, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp,
+                        )
                     }
                     androidx.tv.material3.Text(
-                        if (compact) "TRANSMISSÃO $position DE $total · PPV COMPRADO" else "PPV COMPRADO",
+                        (if (compact) "TRANSMISSÃO $position DE $total · " else "") + if (entry.owned) "PPV COMPRADO" else "PPV À VENDA",
                         color = Color(0xFFFFB7C7), fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     )
                 }
@@ -1356,10 +1365,21 @@ private fun LiveBanner(product: PpvProduct, position: Int, total: Int, onOpen: (
                     maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 )
                 if (!compact) {
-                    androidx.tv.material3.Text("Sua compra foi confirmada. Entre agora para assistir pelo player JOJO WATCH.", color = Color(0xFFFFE6EB), fontSize = 13.sp, maxLines = 2)
+                    androidx.tv.material3.Text(
+                        if (entry.owned) "Sua compra foi confirmada. Entre agora para assistir pelo player JOJO WATCH."
+                        else "Compre pelo celular para assistir, ou use JÁ COMPREI se o pagamento já foi confirmado.",
+                        color = Color(0xFFFFE6EB), fontSize = 13.sp, maxLines = 2,
+                    )
                 }
             }
-            FocusAction("ASSISTIR AGORA", primary = true, onClick = { onOpen(product) })
+            if (entry.owned) {
+                FocusAction("ASSISTIR AGORA", primary = true, onClick = { onPlay(product) })
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FocusAction("COMPRAR", primary = true, compact = true, onClick = { onBuy(product) })
+                    FocusAction("JÁ COMPREI · ACESSAR", compact = true, onClick = { onPlay(product) })
+                }
+            }
         }
     }
 }

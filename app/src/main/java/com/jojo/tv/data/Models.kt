@@ -63,6 +63,27 @@ fun PpvProduct.isLiveAt(nowMillis: Long): Boolean {
     return nowMillis in start..end
 }
 
+private fun localDayKey(millis: Long): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(millis))
+
+/** Dia do evento (yyyy-MM-dd) no fuso do aparelho, ou vazio se a API não informou data. */
+fun PpvProduct.eventDayKey(): String {
+    val start = parsePpvTimestamp(eventStartsAt.ifBlank { if (eventDate.contains('T')) eventDate else "" })
+    if (start != null) return localDayKey(start)
+    return eventDate.trim().take(10).takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }.orEmpty()
+}
+
+fun PpvProduct.hasEndedAt(nowMillis: Long): Boolean = parsePpvTimestamp(eventEndsAt)?.let { nowMillis > it } ?: false
+
+/** Aba AO VIVO: no ar agora, ou marcado para hoje (ou virando a madrugada com Watch ligado) e ainda não encerrado. */
+fun PpvProduct.isOnAirOrToday(nowMillis: Long): Boolean {
+    if (isLiveAt(nowMillis)) return true
+    if (hasEndedAt(nowMillis)) return false
+    val day = eventDayKey()
+    if (day.isBlank()) return false
+    return day == localDayKey(nowMillis) || (watchEnabled && day == localDayKey(nowMillis - 24L * 3600L * 1000L))
+}
+
 private fun parsePpvTimestamp(raw: String): Long? {
     val source = raw.trim()
     if (source.isBlank() || source.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return null
