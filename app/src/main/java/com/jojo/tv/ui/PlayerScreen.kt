@@ -149,6 +149,7 @@ fun PlayerScreen(
     onHeartbeat: suspend () -> Unit,
     onDeviceRevoked: () -> Unit,
     onSessionExpired: () -> Unit,
+    onProgress: (positionMillis: Long, durationMillis: Long) -> Unit = { _, _ -> },
 ) {
     BackHandler(onBack = onExit)
     val context = LocalContext.current
@@ -211,11 +212,19 @@ fun PlayerScreen(
                             else -> Unit
                         }
                         setMediaItem(itemBuilder.build())
+                        if (grant.startPositionMillis > 0L) seekTo(grant.startPositionMillis)
                         playWhenReady = true
                         prepare()
                     }
                 }
                 DisposableEffect(player) { onDispose { player.release() } }
+                LaunchedEffect(player, grant.eventId) {
+                    while (true) {
+                        delay(10_000L)
+                        val duration = player.duration.takeIf { it > 0L } ?: 0L
+                        onProgress(player.currentPosition.coerceAtLeast(0L), duration)
+                    }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
