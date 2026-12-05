@@ -1016,7 +1016,7 @@ fun JojoTvApp() {
                     events = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
                         .distinctBy { "${it.company}|${it.id}" }
                         .map(::eventWithPpvCard),
-                    loading = fullCatalogLoading,
+                    loading = fullCatalogLoading || publicRefreshing || libraryEvents.isEmpty(),
                     searchQuery = communitySearchQuery,
                     onSearch = { communitySearchQuery = it },
                     onOpen = { selectedEvent = eventWithPpvCard(it) },
