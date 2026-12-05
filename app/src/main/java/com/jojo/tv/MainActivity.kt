@@ -1,6 +1,7 @@
 package com.jojo.tv
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.jojo.tv.ui.JojoTvApp
+import com.jojo.tv.ui.PlayerOverlayKeys
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -32,5 +34,16 @@ class MainActivity : ComponentActivity() {
                 JojoTvApp()
             }
         }
+    }
+
+    // A Activity vê a tecla antes de qualquer view, então MENU/INFO/AMARELO funcionam mesmo com o foco
+    // dentro da WebView ou do PlayerView. Só age enquanto há um player aberto; ignora tecla segurada (repeatCount > 0).
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val toggle = PlayerOverlayKeys.onToggle
+        if (toggle != null && event.keyCode in PlayerOverlayKeys.keyCodes) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) toggle()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }
