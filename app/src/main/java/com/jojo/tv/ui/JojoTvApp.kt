@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -1512,6 +1513,7 @@ private fun CommunityScreen(
     refreshing: Boolean,
     onRefresh: () -> Unit,
 ) {
+    val context = LocalContext.current
     var selectedArea by remember { mutableStateOf("⭐ COMUNIDADE") }
     var selectedCompany by remember { mutableStateOf("TODAS") }
     var selectedYear by remember { mutableStateOf(0) }
@@ -1641,7 +1643,7 @@ private fun CommunityScreen(
         if (loading) {
             item {
                 Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    androidx.tv.material3.CircularProgressIndicator()
+                    AndroidView(factory = { viewContext -> android.widget.ProgressBar(viewContext).apply { isIndeterminate = true } }, modifier = Modifier.size(34.dp))
                     androidx.tv.material3.Text("Preparando o acervo…", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
