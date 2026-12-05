@@ -175,7 +175,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                             var index = 0
                             while (reader.hasNext()) {
                                 val row = readAny(reader) as? JSONObject
-                                if (row != null) toEvent(key, row, index, requirePublicVideo = true)?.let { results += it }
+                                if (row != null) toEvent(key, row, index, requirePublicVideo = false)?.let { results += it }
                                 index++
                             }
                             reader.endArray()
@@ -540,10 +540,11 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 "okru" -> {
                     val safe = httpsOnly(rawUrl)
                     val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
                     val pathId = Regex("/video(?:embed)?/(\\d{8,20})").find(uri?.path.orEmpty())?.groupValues?.getOrNull(1).orEmpty()
                     val id = videoId.takeIf { it.matches(Regex("\\d{8,20}")) }.orEmpty().ifBlank { pathId }
                     url = if (id.isNotBlank()) "https://ok.ru/videoembed/$id" else safe.takeIf {
-                        uri?.host?.lowercase() in knownHosts.getValue("okru") && uri.path?.startsWith("/video") == true
+                        host in knownHosts.getValue("okru") && uri?.path?.startsWith("/video") == true
                     }.orEmpty()
                     allowedHosts = knownHosts.getValue("okru")
                 }
@@ -557,29 +558,33 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 "youtube" -> {
                     val safe = httpsOnly(rawUrl)
                     val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
                     val id = Regex("(?:youtu\\.be/|youtube(?:-nocookie)?\\.com/(?:embed/|watch\\?.*v=))([A-Za-z0-9_-]{11})")
                         .find(safe)?.groupValues?.getOrNull(1).orEmpty()
-                    url = if (id.isNotBlank()) "https://www.youtube-nocookie.com/embed/$id" else safe.takeIf { uri?.host?.lowercase() in knownHosts.getValue("youtube") }.orEmpty()
+                    url = if (id.isNotBlank()) "https://www.youtube-nocookie.com/embed/$id" else safe.takeIf { host in knownHosts.getValue("youtube") }.orEmpty()
                     allowedHosts = knownHosts.getValue("youtube")
                 }
                 "dailymotion" -> {
                     val safe = httpsOnly(rawUrl)
                     val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
                     val id = videoId.takeIf { it.matches(Regex("[A-Za-z0-9]{5,40}")) }
                         ?: Regex("(?:video/|dai\\.ly/)([A-Za-z0-9]{5,40})").find(safe)?.groupValues?.getOrNull(1)
-                    url = if (!id.isNullOrBlank()) "https://www.dailymotion.com/video/$id" else safe.takeIf { uri?.host?.lowercase() in knownHosts.getValue("dailymotion") }.orEmpty()
+                    url = if (!id.isNullOrBlank()) "https://www.dailymotion.com/video/$id" else safe.takeIf { host in knownHosts.getValue("dailymotion") }.orEmpty()
                     allowedHosts = knownHosts.getValue("dailymotion")
                 }
                 "vk" -> {
                     val safe = httpsOnly(rawUrl)
                     val uri = runCatching { java.net.URI(safe) }.getOrNull()
-                    url = safe.takeIf { uri?.host?.lowercase() in knownHosts.getValue("vk") && uri.path?.contains("/video") == true }.orEmpty()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    url = safe.takeIf { host in knownHosts.getValue("vk") && uri?.path?.contains("/video") == true }.orEmpty()
                     allowedHosts = knownHosts.getValue("vk")
                 }
                 "youku" -> {
                     val safe = httpsOnly(rawUrl)
                     val uri = runCatching { java.net.URI(safe) }.getOrNull()
-                    url = safe.takeIf { uri?.host?.lowercase() in knownHosts.getValue("youku") && uri.path?.contains("embed") == true || uri?.host?.equals("v.youku.com", true) == true }.orEmpty()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    url = safe.takeIf { (host in knownHosts.getValue("youku") && uri?.path?.contains("embed") == true) || host == "v.youku.com" }.orEmpty()
                     allowedHosts = knownHosts.getValue("youku")
                 }
             }
