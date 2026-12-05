@@ -352,6 +352,9 @@ fun JojoTvApp() {
     }
 
     fun productWithCover(product: PpvProduct): PpvProduct {
+        val worldsEndCover = if (product.company.equals("AEW", true) &&
+            normalizeArtworkTitle(product.title).contains("worldsend")) AEW_WORLDS_END_ARTWORK else ""
+        if (worldsEndCover.isNotBlank()) return product.copy(posterUrl = worldsEndCover)
         if (product.posterUrl.isNotBlank()) return product
         val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
         val matchingEvent = knownEvents.firstOrNull { it.id.equals(product.eventId, ignoreCase = true) }
@@ -690,7 +693,7 @@ fun JojoTvApp() {
     }
 
     // "Explorar" precisa do catálogo completo, não só da pequena prévia da home.
-    val wantsExploreCatalog = destination == Destination.EXPLORE
+    val wantsExploreCatalog = destination == Destination.EXPLORE && communitySearchQuery.trim().length >= 3
     val wantsGlobalSearch = destination == Destination.LIBRARY && selectedCompany == "TODAS" && searchQuery.trim().length >= 2
     LaunchedEffect(wantsExploreCatalog, wantsGlobalSearch, fullCatalogDone) {
         if (!(wantsExploreCatalog || wantsGlobalSearch) || fullCatalogDone) return@LaunchedEffect
@@ -1028,6 +1031,8 @@ fun JojoTvApp() {
                     continueWatchingEvent = continueWatchingEvent,
                     continueWatchingPosition = continueWatchingPosition,
                     onContinueWatching = { playEvent(it) },
+                    refreshing = publicRefreshing,
+                    onRefresh = ::refreshPublicContent,
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
@@ -1350,10 +1355,10 @@ private fun HomeScreen(
     onShowStore: () -> Unit,
     onOpenCompany: (String) -> Unit,
 ) {
-    val featured = events.firstOrNull { it.isPpv && it.thumbnail.isNotBlank() }
-        ?: events.firstOrNull { it.thumbnail.isNotBlank() }
-        ?: events.firstOrNull()
-    val latestPpv = events.filter { it.isPpv }.take(15)
+    val playableWithArtwork = events.filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+    val featured = playableWithArtwork.maxByOrNull { it.date }
+    val latestPpv = playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
+    val latestNews = playableWithArtwork.sortedByDescending { it.addedAtMillis }.take(15)
     LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
         item { HeroBanner(featured, onPlay, onOpenEvent, onSurprise) }
         if (error.isNotBlank()) item { StatusLine(error) }
@@ -1375,7 +1380,7 @@ private fun HomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionHeader("NOVIDADES", "Últimos shows com vídeo", onShowNews)
-                EventRail(events.take(15), onOpenEvent)
+                EventRail(latestNews, onOpenEvent)
             }
         }
         item {
@@ -1482,7 +1487,17 @@ private fun NewsScreen(
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
     onSurprise: () -> Unit,
 ) {
-    val latest = events.take(24)
+    val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
+    val latest = events.asSequence()
+        .filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+        .filter { event ->
+            val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
+                runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
+            } ?: 0L
+            added >= recentCutoff
+        }
+        .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
+        .take(24).toList()
     val recentWindow = nowMillis - 7L * 24L * 60L * 60L * 1000L
     val futureWindow = nowMillis + 30L * 24L * 60L * 60L * 1000L
     val upcoming = scheduleEvents
@@ -1541,40 +1556,77 @@ private fun CommunityScreen(
     continueWatchingEvent: LibraryEvent?,
     continueWatchingPosition: Long,
     onContinueWatching: (LibraryEvent) -> Unit,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
 ) {
-    var selectedFilter by remember { mutableStateOf("SHOWS COMPLETOS") }
+    var selectedArea by remember { mutableStateOf("⭐ COMUNIDADE") }
     var selectedCompany by remember { mutableStateOf("TODAS") }
-    val tokens = normalizeSearch(searchQuery).split(' ').filter(String::isNotBlank)
-    val allEvents = remember(events) { events.distinctBy { "${it.company}|${it.id}" }.sortedByDescending { it.date } }
-    val shows = remember(allEvents, tokens, selectedCompany) {
-        allEvents.filter { event ->
+    var selectedYear by remember { mutableStateOf(0) }
+    var revealRatings by remember { mutableStateOf(false) }
+    val normalizedTokens = remember(searchQuery) {
+        normalizeSearch(searchQuery).split(' ').filter(String::isNotBlank)
+    }
+    // Só conteúdo com imagem e fonte de vídeo real entra no Explorar.
+    val playableEvents = remember(events) {
+        events.asSequence()
+            .filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+            .distinctBy { "${it.company}|${it.id}" }
+            .sortedByDescending { it.date }
+            .toList()
+    }
+    val scopedEvents = remember(playableEvents, selectedCompany, selectedYear) {
+        playableEvents.filter { event ->
             (selectedCompany == "TODAS" || event.company.equals(selectedCompany, true)) &&
-                tokens.all { token -> normalizeSearch("${event.company} ${event.title} ${event.show} ${event.description}").contains(token) }
+                (selectedYear == 0 || event.year == selectedYear)
         }
     }
-    val fights = remember(allEvents, tokens, selectedCompany) {
-        allEvents.flatMap { event -> event.fightCard.map { event to it } }
-            .filter { (event, match) ->
-                (selectedCompany == "TODAS" || event.company.equals(selectedCompany, true)) &&
-                    tokens.all { token -> normalizeSearch("${match.title} ${match.participants} ${match.stipulation} ${event.title} ${event.company}").contains(token) }
-            }
+    val fights = remember(scopedEvents) {
+        scopedEvents.flatMap { event ->
+            event.fightCard.filter { it.sources.isNotEmpty() }.map { event to it }
+        }
     }
+    val searchedEvents = remember(scopedEvents, normalizedTokens, fights) {
+        if (normalizedTokens.isEmpty()) scopedEvents
+        else scopedEvents.filter { event ->
+            val matchNames = fights.filter { it.first.id == event.id }
+                .joinToString(" ") { "${it.second.title} ${it.second.participants}" }
+            val key = normalizeSearch("${event.company} ${event.title} ${event.show} ${event.description} $matchNames")
+            normalizedTokens.all { key.contains(it) }
+        }
+    }
+    val searchedFights = remember(fights, normalizedTokens) {
+        if (normalizedTokens.isEmpty()) fights
+        else fights.filter { (event, match) ->
+            val key = normalizeSearch("${match.title} ${match.participants} ${match.stipulation} ${event.title} ${event.company}")
+            normalizedTokens.all { key.contains(it) }
+        }
+    }
+    val years = remember(playableEvents) { playableEvents.map { it.year }.filter { it > 0 }.distinct().sortedDescending() }
+    val bestShows = remember(scopedEvents) {
+        scopedEvents.sortedWith(compareByDescending<LibraryEvent> { it.isPpv }.thenByDescending { it.date })
+    }
+    val listState = rememberLazyListState()
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(15.dp),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                androidx.tv.material3.Text("JOJO TV", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-                androidx.tv.material3.Text("EXPLORAR", color = White, fontSize = 32.sp, fontWeight = FontWeight.Black)
-                androidx.tv.material3.Text("Pesquise shows completos e lutas individuais vinculadas aos eventos.", color = Muted, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("JOJO COMMUNITY · RANKINGS", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                    androidx.tv.material3.Text("Explorar Wrestling", color = White, fontSize = 32.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text("Notas da comunidade JOJO e avaliações externas · filtre por empresa, ano e fonte.", color = Muted, fontSize = 14.sp)
+                }
+                FocusAction(if (refreshing) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = onRefresh)
             }
         }
         item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FocusAction("SHOWS COMPLETOS", selected = selectedFilter == "SHOWS COMPLETOS", compact = true) { selectedFilter = "SHOWS COMPLETOS" }
-                FocusAction("LUTAS INDIVIDUAIS", selected = selectedFilter == "LUTAS INDIVIDUAIS", compact = true, accent = true) { selectedFilter = "LUTAS INDIVIDUAIS" }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                listOf("⭐ COMUNIDADE", "🔥 LUTAS LENDÁRIAS", "LUTADORES", "MELHORES SHOWS").forEach { area ->
+                    FocusAction(area, selected = selectedArea == area, compact = true) { selectedArea = area }
+                }
             }
         }
         item {
@@ -1584,26 +1636,47 @@ private fun CommunityScreen(
                 }
             }
         }
-        if (loading) item {
-            StatusLine("Carregando os catálogos completos das companhias…")
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (listOf(0) + years).forEach { year ->
+                    FocusAction(if (year == 0) "TODOS OS ANOS" else year.toString(), selected = selectedYear == year, compact = true) { selectedYear = year }
+                }
+            }
         }
         item {
             SearchField(
                 value = searchQuery,
                 onValueChange = onSearch,
-                placeholder = if (selectedFilter == "LUTAS INDIVIDUAIS") "Buscar luta, lutador ou show…" else "Buscar show, empresa ou evento…",
+                placeholder = "Buscar lutador pelo nome ou sobrenome · ex.: Jericho",
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    androidx.tv.material3.Text(
+                        when (selectedArea) {
+                            "🔥 LUTAS LENDÁRIAS" -> "${searchedFights.size} lutas individuais com vídeo"
+                            "LUTADORES" -> "${searchedFights.size} resultados de lutadores com vídeo"
+                            "MELHORES SHOWS" -> "${bestShows.size} shows completos com vídeo"
+                            else -> "${searchedEvents.size} conteúdos disponíveis na comunidade"
+                        },
+                        color = Muted, fontSize = 13.sp,
+                    )
+                    androidx.tv.material3.Text("As notas estão ocultas pelas suas preferências.", color = Muted, fontSize = 12.sp)
+                }
+                FocusAction(if (revealRatings) "OCULTAR NOTAS" else "REVELAR NESTA ÁREA", selected = revealRatings, compact = true) { revealRatings = !revealRatings }
+            }
         }
         if (continueWatchingEvent != null && continueWatchingPosition > 0L) {
             item {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(13.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(15.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    RemoteCover(continueWatchingEvent.thumbnail, "Capa de ${continueWatchingEvent.title}", Modifier.width(110.dp).height(64.dp), continueWatchingEvent.company)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RemoteCover(continueWatchingEvent.thumbnail, "Capa de ${continueWatchingEvent.title}", Modifier.width(116.dp).height(66.dp), continueWatchingEvent.company)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         androidx.tv.material3.Text("CONTINUAR ASSISTINDO", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Black)
                         androidx.tv.material3.Text(continueWatchingEvent.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         androidx.tv.material3.Text("Retomar em ${formatDuration(continueWatchingPosition / 1000.0)}", color = Muted, fontSize = 12.sp)
@@ -1612,69 +1685,67 @@ private fun CommunityScreen(
                 }
             }
         }
-        if (selectedFilter == "SHOWS COMPLETOS") {
-            item { androidx.tv.material3.Text("${shows.size} show(s) no catálogo", color = Muted, fontSize = 13.sp) }
-            if (shows.isEmpty()) item { EmptyRail("Nenhum show encontrado para estes filtros.") }
-            items(shows, key = { "explore-show-${it.company}-${it.id}" }) { event ->
-                Row(
-                    Modifier.fillMaxWidth().clickFocus { onOpen(event) }
-                        .clip(RoundedCornerShape(15.dp)).background(Panel).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(15.dp),
-                ) {
-                    RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(168.dp).height(94.dp), event.company)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        androidx.tv.material3.Text(event.title, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                        androidx.tv.material3.Text("${event.company} · ${event.show} · ${event.date}", color = Cyan, fontSize = 12.sp)
-                        androidx.tv.material3.Text(
-                            when {
-                                event.availableVideoSources().isNotEmpty() -> "${event.availableVideoSources().size} fonte(s) disponível(is)"
-                                event.fightCard.isNotEmpty() -> "Card cadastrado · vídeo do show ainda não vinculado"
-                                else -> "Ficha e programação do evento"
-                            },
-                            color = Muted, fontSize = 12.sp,
-                        )
-                        if (event.fightCard.isNotEmpty()) androidx.tv.material3.Text("${event.fightCard.size} luta(s) vinculada(s)", color = Gold, fontSize = 12.sp)
-                    }
-                    FocusAction("VER SHOW", compact = true, onClick = { onOpen(event) })
-                }
-            }
-        } else {
-            item { androidx.tv.material3.Text("${fights.size} luta(s) individual(is) cadastrada(s)", color = Muted, fontSize = 13.sp) }
-            if (fights.isEmpty()) item {
-                EmptyRail("Nenhuma luta individual vinculada apareceu neste catálogo ainda. Quando o feed disponibilizar as lutas separadas, elas serão listadas aqui.")
-            }
-            items(fights, key = { (event, match) -> "explore-fight-${event.id}-${match.id}-${match.title}" }) { (event, match) ->
-                Row(
-                    Modifier.fillMaxWidth().clickFocus {
-                        if (match.sources.isNotEmpty()) onPlayFight(event, match) else onOpen(event)
-                    }
-                        .clip(RoundedCornerShape(15.dp)).background(Panel).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(15.dp),
-                ) {
-                    RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(150.dp).height(84.dp), event.company)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        androidx.tv.material3.Text(match.title, color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                        androidx.tv.material3.Text("${event.company} · ${event.title} · ${event.date}", color = Cyan, fontSize = 12.sp)
-                        if (match.stipulation.isNotBlank()) androidx.tv.material3.Text(match.stipulation, color = Gold, fontSize = 11.sp)
-                        androidx.tv.material3.Text(
-                            if (match.sources.isNotEmpty()) "${match.sources.size} fonte(s) próprias para esta luta"
-                            else "Luta listada; aguardando vínculo de vídeo individual",
-                            color = Muted, fontSize = 11.sp,
-                        )
-                    }
-                    FocusAction(
-                        if (match.sources.isNotEmpty()) "VER FONTES" else "VER SHOW",
-                        compact = true,
-                        primary = match.sources.isNotEmpty(),
-                        onClick = {
-                            if (match.sources.isNotEmpty()) onPlayFight(event, match) else onOpen(event)
-                        },
-                    )
+        if (loading) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                    androidx.tv.material3.Text("Preparando o acervo…", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
+        when (selectedArea) {
+            "🔥 LUTAS LENDÁRIAS", "LUTADORES" -> {
+                if (searchedFights.isEmpty()) item { EmptyRail("Nenhuma luta individual com vídeo encontrado para estes filtros.") }
+                items(searchedFights, key = { (event, match) -> "rank-fight-${event.id}-${match.id}-${match.title}" }) { (event, match) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickFocus { onPlayFight(event, match) }
+                            .clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(15.dp),
+                    ) {
+                        RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(176.dp).height(100.dp), event.company)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            androidx.tv.material3.Text(match.title, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                            androidx.tv.material3.Text("${event.company} · ${event.title} · ${event.year}", color = Cyan, fontSize = 13.sp)
+                            if (revealRatings) androidx.tv.material3.Text("Avaliação externa disponível quando fornecida pelo catálogo.", color = Gold, fontSize = 12.sp)
+                            androidx.tv.material3.Text("${match.sources.size} fonte(s) de vídeo para esta luta", color = Muted, fontSize = 12.sp)
+                        }
+                        FocusAction("ESCOLHER FONTE", primary = true, compact = true) { onPlayFight(event, match) }
+                    }
+                }
+            }
+            "MELHORES SHOWS" -> {
+                if (bestShows.isEmpty()) item { EmptyRail("Nenhum show com imagem e vídeo disponível.") }
+                items(bestShows, key = { "rank-show-${it.company}-${it.id}" }) { event ->
+                    ExploreEventRow(event, revealRatings, onOpen)
+                }
+            }
+            else -> {
+                if (searchedEvents.isEmpty()) item { EmptyRail("Nenhum conteúdo com imagem e vídeo encontrado para estes filtros.") }
+                items(searchedEvents, key = { "rank-community-${it.company}-${it.id}" }) { event ->
+                    ExploreEventRow(event, revealRatings, onOpen)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExploreEventRow(event: LibraryEvent, revealRatings: Boolean, onOpen: (LibraryEvent) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickFocus { onOpen(event) }
+            .clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(176.dp).height(100.dp), event.company)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            androidx.tv.material3.Text(event.title, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            androidx.tv.material3.Text("${event.company} · ${event.show} · ${event.date}", color = Cyan, fontSize = 13.sp)
+            if (revealRatings) androidx.tv.material3.Text("Avaliações externas quando disponíveis no catálogo.", color = Gold, fontSize = 12.sp)
+            androidx.tv.material3.Text("${event.availableVideoSources().size} fonte(s) de vídeo disponível(is)", color = Muted, fontSize = 12.sp)
+        }
+        FocusAction("VER SHOW", compact = true, onClick = { onOpen(event) })
     }
 }
 
