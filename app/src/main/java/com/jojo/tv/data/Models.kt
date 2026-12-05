@@ -76,6 +76,7 @@ data class FightCardMatch(
     val stipulation: String = "",
     /** Só preenchido quando a luta tem uma fonte própria vinculada (não o vídeo do show inteiro). */
     val sources: List<LibraryVideoSource> = emptyList(),
+    val id: String = "",
 )
 
 data class LibraryVideoSource(
