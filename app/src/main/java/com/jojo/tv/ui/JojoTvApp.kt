@@ -113,7 +113,7 @@ private val CatalogCompanies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW",
 
 private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING, ERROR }
 
-private enum class Destination { HOME, NEWS, LIBRARY, STORE, WATCH, ACCOUNT, PREFERENCES, PAIR }
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
 @Composable
 fun JojoTvApp() {
@@ -188,6 +188,10 @@ fun JojoTvApp() {
     }
 
     val livePpvCount = ownedProducts.count { it.watchEnabled && it.isLiveAt(nowMillis) }
+    // Ao vivo na loja (ainda não comprados) também chamam atenção na aba AO VIVO.
+    val ownedEventKeys = ownedProducts.map { it.eventId.ifBlank { it.id } }.toSet()
+    val storeLiveProducts = ppvProducts.filter { it.isLiveAt(nowMillis) && it.eventId.ifBlank { it.id } !in ownedEventKeys }
+    val liveCount = livePpvCount + storeLiveProducts.size
 
     fun toggleFavoriteCompany(company: String) {
         val next = if (company in favoriteCompanies) favoriteCompanies - company else favoriteCompanies + company
@@ -373,6 +377,30 @@ fun JojoTvApp() {
         downloadedApk?.let { proceedInstall(it) }
     }
 
+    // Abre um PPV comprado no player (usado pelas abas AO VIVO e WATCH). O backend continua validando tudo.
+    fun playOwnedProduct(selected: PpvProduct) {
+        val product = productWithCover(selected)
+        val token = deviceToken
+        if (token.isNullOrBlank()) {
+            destination = Destination.PAIR
+            if (pairing == null) startPairing()
+        } else if (!playbackBusy) {
+            playbackBusy = true
+            scope.launch {
+                busyMessage = "Validando seu acesso no JOJO WATCH…"
+                try {
+                    val eventId = product.eventId.ifBlank { throw IllegalStateException("Este produto não possui um evento vinculado para reprodução.") }
+                    playbackGrant = repository.requestPlayback(eventId, token)
+                    busyMessage = ""
+                } catch (error: Exception) {
+                    busyMessage = error.message ?: "O JOJO WATCH não conseguiu liberar este conteúdo."
+                } finally {
+                    playbackBusy = false
+                }
+            }
+        }
+    }
+
     // Busca em "TODAS": o índice inicial só tem uma prévia, então carrega (uma vez) o catálogo de cada companhia.
     val wantsGlobalSearch = destination == Destination.LIBRARY && selectedCompany == "TODAS" && searchQuery.trim().length >= 2
     LaunchedEffect(wantsGlobalSearch) {
@@ -515,7 +543,7 @@ fun JojoTvApp() {
             TopBar(
                 destination = destination,
                 connected = !deviceToken.isNullOrBlank(),
-                livePpvCount = livePpvCount,
+                livePpvCount = liveCount,
                 onNavigate = { destination = it },
                 onSurprise = { surprise(libraryEvents.toList()) },
                 onConnect = {
@@ -584,34 +612,24 @@ fun JojoTvApp() {
                     onOpen = { selectedProduct = productWithCover(it) },
                     onOpenStoreQr = { showStoreQr = true },
                 )
+                Destination.LIVE -> LiveScreen(
+                    ownedLive = ownedProducts.map(::productWithCover).filter { it.watchEnabled && it.isLiveAt(nowMillis) },
+                    storeLive = storeLiveProducts.map(::productWithCover),
+                    connected = !deviceToken.isNullOrBlank(),
+                    busyMessage = busyMessage,
+                    onPlay = ::playOwnedProduct,
+                    onOpenProduct = { selectedProduct = productWithCover(it) },
+                    onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
+                    onRefresh = ::refreshMyAccess,
+                    onOpenWatch = { destination = Destination.WATCH },
+                )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
                     connected = !deviceToken.isNullOrBlank(),
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
                     onRefresh = ::refreshMyAccess,
-                    onOpen = { selected ->
-                        val product = productWithCover(selected)
-                        val token = deviceToken
-                        if (token.isNullOrBlank()) {
-                            destination = Destination.PAIR
-                            if (pairing == null) startPairing()
-                        } else if (!playbackBusy) {
-                            playbackBusy = true
-                            scope.launch {
-                                busyMessage = "Validando seu acesso no JOJO WATCH…"
-                                try {
-                                    val eventId = product.eventId.ifBlank { throw IllegalStateException("Este produto não possui um evento vinculado para reprodução.") }
-                                    playbackGrant = repository.requestPlayback(eventId, token)
-                                    busyMessage = ""
-                                } catch (error: Exception) {
-                                    busyMessage = error.message ?: "O JOJO WATCH não conseguiu liberar este conteúdo."
-                                } finally {
-                                    playbackBusy = false
-                                }
-                            }
-                        }
-                    },
+                    onOpen = ::playOwnedProduct,
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                 )
                 Destination.ACCOUNT -> AccountScreen(
@@ -817,21 +835,23 @@ private fun TopBar(
                 androidx.tv.material3.Text("JOJO", color = White, fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
                 androidx.tv.material3.Text("TV", color = Magenta, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 5.sp)
             }
+            FocusAction("INÍCIO", selected = destination == Destination.HOME, compact = true) { onNavigate(Destination.HOME) }
+            // Aba própria: fica colorida e com o número de transmissões quando há algo ao vivo.
+            FocusAction(
+                "AO VIVO",
+                selected = destination == Destination.LIVE,
+                compact = true,
+                live = livePpvCount > 0,
+                badgeText = if (livePpvCount > 0) "$livePpvCount" else null,
+            ) { onNavigate(Destination.LIVE) }
             listOf(
-                Destination.HOME to "INÍCIO",
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
                 Destination.STORE to "LOJA",
+                Destination.WATCH to "WATCH",
             ).forEach { (item, label) ->
                 FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
             }
-            FocusAction(
-                "WATCH",
-                selected = destination == Destination.WATCH,
-                compact = true,
-                live = livePpvCount > 0,
-                badgeText = if (livePpvCount > 0) "$livePpvCount AO VIVO" else null,
-            ) { onNavigate(Destination.WATCH) }
         }
         FocusAction("SURPREENDA-ME", compact = true, primary = true, onClick = onSurprise)
         FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination in setOf(Destination.PAIR, Destination.ACCOUNT, Destination.PREFERENCES), compact = true, accent = true, onClick = onConnect)
@@ -1193,7 +1213,6 @@ private fun WatchScreen(
         .groupBy { it.eventId.ifBlank { it.id } }
         .values
         .map { group -> group.firstOrNull { it.watchEnabled } ?: group.first() }
-    val liveProducts = uniqueProducts.filter { it.watchEnabled && it.isLiveAt(nowMillis) }
     val orderedProducts = uniqueProducts.sortedWith(
         compareByDescending<PpvProduct> { it.watchEnabled && it.isLiveAt(nowMillis) }
             .thenBy { it.eventDate }
@@ -1221,24 +1240,6 @@ private fun WatchScreen(
                 }
             }
         } else {
-            if (liveProducts.isNotEmpty()) {
-                // Um banner (e um botão) para cada transmissão ao vivo; antes só a primeira era alcançável.
-                itemsIndexed(liveProducts, key = { _, product -> "live-${product.id}-${product.eventId}" }) { index, product ->
-                    LiveBanner(product, index + 1, liveProducts.size, onOpen)
-                }
-            } else {
-                item {
-                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            androidx.tv.material3.Text("◉", color = Cyan, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                androidx.tv.material3.Text("NENHUM PPV AO VIVO AGORA", color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                androidx.tv.material3.Text("Quando um evento comprado começar, esta aba será destacada automaticamente.", color = Muted, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-            }
             if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
             if (orderedProducts.isEmpty()) {
                 item { EmptyRail("Nenhum PPV comprado foi encontrado nesta conta. Depois da confirmação do pagamento, ele aparece aqui automaticamente.") }
@@ -1249,6 +1250,79 @@ private fun WatchScreen(
                         items(orderedProducts, key = { "watch-${it.id}-${it.eventId}" }) {
                             ProductCard(it, Modifier.width(270.dp), owned = true, live = it.watchEnabled && it.isLiveAt(nowMillis), onClick = onOpen)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveScreen(
+    ownedLive: List<PpvProduct>,
+    storeLive: List<PpvProduct>,
+    connected: Boolean,
+    busyMessage: String,
+    onPlay: (PpvProduct) -> Unit,
+    onOpenProduct: (PpvProduct) -> Unit,
+    onPair: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenWatch: () -> Unit,
+) {
+    val owned = ownedLive.groupBy { it.eventId.ifBlank { it.id } }.values.map { it.first() }
+    val total = owned.size + storeLive.size
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("AO VIVO AGORA", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text(
+                        if (total > 0) "$total transmissão(ões) acontecendo agora" else "Nenhuma transmissão acontecendo no momento",
+                        color = if (total > 0) Color(0xFFFF7A93) else Muted, fontSize = 15.sp,
+                    )
+                }
+                if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
+            }
+        }
+        if (owned.isNotEmpty()) {
+            // Um banner (e um botão) para cada transmissão ao vivo comprada.
+            itemsIndexed(owned, key = { _, product -> "live-${product.id}-${product.eventId}" }) { index, product ->
+                LiveBanner(product, index + 1, owned.size, onPlay)
+            }
+        }
+        if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
+        if (storeLive.isNotEmpty()) {
+            item { androidx.tv.material3.Text("AO VIVO NA LOJA · compre para assistir", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    items(storeLive, key = { "live-store-${it.id}-${it.eventId}" }) {
+                        ProductCard(it, Modifier.width(270.dp), owned = false, live = true, onClick = onOpenProduct)
+                    }
+                }
+            }
+        }
+        if (!connected && owned.isEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatusLine("Conecte a TV à conta que realizou a compra para assistir ao que está ao vivo.")
+                    FocusAction("CONECTAR PELO CELULAR", accent = true, onClick = onPair)
+                }
+            }
+        }
+        if (total == 0) {
+            item {
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        androidx.tv.material3.Text("◉", color = Cyan, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            androidx.tv.material3.Text("NENHUM PPV AO VIVO AGORA", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            androidx.tv.material3.Text("Quando um evento começar, esta aba fica colorida e mostra o número de transmissões.", color = Muted, fontSize = 13.sp)
+                        }
+                        FocusAction("MINHAS COMPRAS", compact = true, onClick = onOpenWatch)
                     }
                 }
             }
@@ -1863,7 +1937,7 @@ private fun FocusAction(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 androidx.tv.material3.Text(if (live) "● $label" else label, color = White, fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
                 Box(Modifier.clip(RoundedCornerShape(5.dp)).background(if (blink) Color(0xFFE51D48) else Color(0xFFFF8FA3)).padding(horizontal = 7.dp, vertical = 4.dp)) {
-                    androidx.tv.material3.Text(badgeText, color = White, fontSize = 9.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                    androidx.tv.material3.Text(badgeText, color = White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
                 }
             }
         }
