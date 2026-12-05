@@ -9,12 +9,14 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     /** Fontes do updates.json, sem presumir que todos os vídeos estejam no Bilibili. */
     private class SourceCatalogue(
         val byId: Map<String, List<LibraryVideoSource>>,
+        val byIdentity: Map<String, List<LibraryVideoSource>>,
         val extras: List<LibraryEvent>,
     )
 
     private suspend fun loadSourceCatalogue(): SourceCatalogue {
         sourceCache?.let { return it }
         val byId = mutableMapOf<String, List<LibraryVideoSource>>()
+        val byIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
         val extras = mutableListOf<LibraryEvent>()
         var complete = true
         try {
@@ -28,7 +30,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 if (id.isBlank() || company.isBlank() || title.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) continue
                 if (row.optBoolean("provisional", false)) continue
                 val sources = parseVideoSources(row.optJSONArray("sources"))
-                if (sources.isNotEmpty()) byId[id] = sources
+                if (sources.isNotEmpty()) {
+                    byId[id] = (byId[id].orEmpty() + sources).distinctBy { it.url }
+                    sourceIdentity(company, date, title)?.let { key ->
+                        byIdentity[key] = (byIdentity[key].orEmpty() + sources).distinctBy { it.url }
+                    }
+                }
                 toEvent(company, row, index, requirePublicVideo = false)?.let(extras::add)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -44,15 +51,62 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 while (keys.hasNext()) {
                     val id = keys.next()
                     val added = parseVideoSources(edits.optJSONObject(id)?.optJSONArray("added"))
-                    if (added.isNotEmpty()) byId[id] = (byId[id].orEmpty() + added).distinctBy { it.url }
+                    if (added.isNotEmpty()) {
+                        byId[id] = (byId[id].orEmpty() + added).distinctBy { it.url }
+                        sourceIdentityFromEditId(id)?.let { key ->
+                            byIdentity[key] = (byIdentity[key].orEmpty() + added).distinctBy { it.url }
+                        }
+                    }
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) { /* arquivo opcional */ }
-        val result = SourceCatalogue(byId, extras)
+        val result = SourceCatalogue(byId, byIdentity, extras)
         if (complete) sourceCache = result
         return result
+    }
+
+    /**
+     * Os IDs de evento da Biblioteca, do feed Oracle e de event_edits.json nem sempre
+     * usam a mesma convenção. Mantém o ID exato como primeira opção e também cria uma
+     * identidade estável por companhia/data/título para anexar fontes manuais aprovadas.
+     */
+    private fun sourceIdentity(company: String, date: String, title: String): String? {
+        val day = date.trim().take(10)
+        if (!day.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) || company.isBlank() || title.isBlank()) return null
+        val companyKey = company.lowercase().trim()
+        val companyTitle = companyKey.replace(Regex("[^a-z0-9]+"), "")
+        var titleKey = title.lowercase()
+            .replace(Regex("\\b(?:19|20)\\d{2}\\b"), " ")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() && it !in setOf("official", "reference", "auto", "ppv") }
+            .joinToString("")
+        if (companyTitle.isNotBlank() && titleKey.startsWith(companyTitle) && titleKey.length > companyTitle.length) {
+            titleKey = titleKey.removePrefix(companyTitle)
+        }
+        if (titleKey.isBlank()) return null
+        return "$companyKey|$day|$titleKey"
+    }
+
+    private fun sourceIdentityFromEditId(id: String): String? {
+        val parts = id.split(':').filter(String::isNotBlank)
+        val companies = setOf("wwe", "wcw", "ecw", "tna", "roh", "njpw", "nxt", "aew", "lucha", "stardom")
+        val companyIndex = parts.indexOfFirst { it.lowercase() in companies }
+        if (companyIndex < 0 || parts.size <= companyIndex + 2) return null
+        val company = parts[companyIndex].lowercase()
+        val date = parts[companyIndex + 1]
+        val titleSlug = parts.drop(companyIndex + 2).joinToString(" ")
+        return sourceIdentity(company, date, titleSlug)
+    }
+
+    private fun sourcesForEvent(event: LibraryEvent, catalogue: SourceCatalogue): List<LibraryVideoSource> {
+        val identitySources = sourceIdentity(event.company, event.date, event.title)
+            ?.let { catalogue.byIdentity[it].orEmpty() }
+            .orEmpty()
+        return (event.sources + catalogue.byId[event.id].orEmpty() + identitySources)
+            .distinctBy { it.url }
     }
 
     private fun mergeFeedEvent(primary: LibraryEvent, extra: LibraryEvent): LibraryEvent {
@@ -117,7 +171,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
         val enriched = results.map { event ->
-            val sources = (event.sources + feed.byId[event.id].orEmpty()).distinctBy { it.url }
+            val sources = sourcesForEvent(event, feed)
             event.copy(
                 sources = sources,
                 hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
@@ -266,7 +320,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
         val feed = loadSourceCatalogue()
         val enriched = events.map { event ->
-            val sources = (event.sources + feed.byId[event.id].orEmpty()).distinctBy { it.url }
+            val sources = sourcesForEvent(event, feed)
             event.copy(
                 sources = sources,
                 hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
