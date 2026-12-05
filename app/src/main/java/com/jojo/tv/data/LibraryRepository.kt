@@ -638,11 +638,14 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     allowedHosts = knownHosts.getValue("okru")
                 }
                 "bilibili" -> {
-                    val single = org.json.JSONArray().put(item)
-                    url = BilibiliLinks.fromSources(single).ifBlank {
-                        httpsOnly(rawUrl).takeIf {
-                            runCatching { java.net.URI(it).host?.lowercase().orEmpty() }.getOrDefault("") in knownHosts.getValue("bilibili")
-                        }.orEmpty()
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val id = videoId.takeIf { it.matches(Regex("\\d{8,20}")) }.orEmpty()
+                    url = when {
+                        id.isNotBlank() -> "https://www.bilibili.tv/en/video/$id"
+                        host in knownHosts.getValue("bilibili") -> safe
+                        else -> BilibiliLinks.fromSources(org.json.JSONArray().put(item))
                     }
                     allowedHosts = knownHosts.getValue("bilibili")
                 }
