@@ -116,40 +116,90 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
     /** Agenda oficial separada da loja: não exige produto, preço ou configuração de venda. */
     suspend fun loadLiveSchedule(): List<ScheduledLiveEvent> {
-        val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json?tv_refresh=${System.currentTimeMillis()}")
-        val rows = root.optJSONArray("events") ?: return emptyList()
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                if (row.optBoolean("provisional", false)) continue
-                val id = row.optString("id").trim()
-                val title = row.optString("title").ifBlank { row.optString("show") }.trim()
-                if (id.isBlank() || title.isBlank()) continue
-                val status = row.optString("status").trim()
-                if (status.equals("cancelled", true) || status.equals("canceled", true)) continue
-                add(
-                    ScheduledLiveEvent(
-                        id = id,
-                        company = row.optString("company").uppercase(),
-                        title = title,
-                        show = row.optString("show"),
-                        date = row.optString("date"),
-                        startsAt = eventStartsAt(row),
-                        endsAt = eventEndsAt(row),
-                        timezone = row.optString("timezone"),
-                        localStart = row.optString("local_start"),
-                        brtStart = row.optString("brt_start"),
-                        venue = row.optString("venue"),
-                        location = row.optString("location"),
-                        officialUrl = httpsOnly(row.optString("official_url")),
-                        status = status,
-                        posterUrl = httpsOnly(firstNonBlank(row, "poster", "poster_url", "event_poster_url", "thumbnail", "image_url"))
-                            .ifBlank { schedulePosterFallback(id, title, row.optString("date")) },
-                        description = firstNonBlank(row, "description", "summary", "synopsis"),
-                    )
-                )
+        val merged = linkedMapOf<String, ScheduledLiveEvent>()
+
+        fun add(row: JSONObject, index: Int, source: String) {
+            if (row.optBoolean("provisional", false)) return
+            val id = row.optString("id").trim().ifBlank { "$source-$index" }
+            val company = row.optString("company").trim().uppercase()
+            val title = firstNonBlank(row, "title", "show").trim()
+            val date = firstNonBlank(row, "date", "event_date").take(10)
+            if (company.isBlank() || title.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return
+            val status = row.optString("status").trim()
+            if (status.equals("cancelled", true) || status.equals("canceled", true)) return
+            val event = ScheduledLiveEvent(
+                id = id,
+                company = company,
+                title = title,
+                show = row.optString("show"),
+                date = date,
+                startsAt = eventStartsAt(row),
+                endsAt = eventEndsAt(row),
+                timezone = row.optString("timezone"),
+                localStart = row.optString("local_start"),
+                brtStart = row.optString("brt_start"),
+                venue = firstNonBlank(row, "venue", "arena"),
+                location = firstNonBlank(row, "location", "city"),
+                officialUrl = httpsOnly(firstNonBlank(row, "official_url", "officialUrl")),
+                status = status,
+                posterUrl = httpsOnly(firstNonBlank(row, "poster", "poster_url", "event_poster_url", "thumbnail", "image_url"))
+                    .ifBlank { schedulePosterFallback(id, title, date) },
+                description = firstNonBlank(row, "description", "summary", "synopsis"),
+            )
+            val key = "$company|$date|${normalizeEventTitle(title)}"
+            val previous = merged[key]
+            merged[key] = if (previous == null) event else previous.copy(
+                startsAt = previous.startsAt.ifBlank { event.startsAt },
+                endsAt = previous.endsAt.ifBlank { event.endsAt },
+                timezone = previous.timezone.ifBlank { event.timezone },
+                localStart = previous.localStart.ifBlank { event.localStart },
+                brtStart = previous.brtStart.ifBlank { event.brtStart },
+                venue = previous.venue.ifBlank { event.venue },
+                location = previous.location.ifBlank { event.location },
+                officialUrl = previous.officialUrl.ifBlank { event.officialUrl },
+                posterUrl = previous.posterUrl.ifBlank { event.posterUrl },
+                description = previous.description.ifBlank { event.description },
+            )
+        }
+
+        // Programação editorial/manual mantém prioridade, mas não é a única origem do catálogo.
+        try {
+            val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json?tv_refresh=${System.currentTimeMillis()}")
+            val rows = root.optJSONArray("events")
+            if (rows != null) for (index in 0 until rows.length()) {
+                rows.optJSONObject(index)?.let { add(it, index, "schedule") }
             }
-        }.sortedWith(compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title })
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // O feed central ainda poderá preencher a agenda se o arquivo de exceções estiver ausente.
+        }
+
+        try {
+            val root = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_schedule=${System.currentTimeMillis()}")
+            val rows = root.optJSONArray("events")
+            if (rows != null) {
+                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
+                val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                    .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
+                val horizon = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                    .format(java.util.Date(System.currentTimeMillis() + 365L * 24L * 60L * 60L * 1000L))
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val date = firstNonBlank(row, "date", "event_date").take(10)
+                    if (date < cutoff || date > horizon) continue
+                    add(row, index, "feed")
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A falha do feed não apaga a programação carregada no arquivo principal.
+        }
+
+        return merged.values.sortedWith(
+            compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title }
+        )
     }
 
     private fun schedulePosterFallback(id: String, title: String, date: String = ""): String = when {
