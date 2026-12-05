@@ -341,8 +341,15 @@ fun JojoTvApp() {
         val knownEvents = libraryEvents.toList() + companyEvents
         val matchingEvent = knownEvents.firstOrNull { it.id.equals(product.eventId, ignoreCase = true) }
             ?: knownEvents.firstOrNull {
-                it.company.equals(product.company, ignoreCase = true) &&
-                    normalizeArtworkTitle(it.title) == normalizeArtworkTitle(product.title)
+                if (!it.company.equals(product.company, ignoreCase = true)) return@firstOrNull false
+                val eventTitle = normalizeArtworkTitle(it.title)
+                val productTitle = normalizeArtworkTitle(product.title)
+                val titleMatches = eventTitle == productTitle ||
+                    (eventTitle.length >= 6 && productTitle.length >= 6 &&
+                        (eventTitle.contains(productTitle) || productTitle.contains(eventTitle)))
+                val eventDate = it.date.take(10)
+                val productDate = product.eventDate.take(10)
+                titleMatches || (eventDate.isNotBlank() && eventDate == productDate)
             }
         val matchingSchedule = liveScheduleEvents.firstOrNull { scheduleMatchesProduct(it, product) }
         val scheduleCover = matchingSchedule?.posterUrl.orEmpty()
@@ -718,7 +725,7 @@ fun JojoTvApp() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(5 * 60 * 1000L)
+            delay(60 * 1000L)
             refreshPublicContent()
         }
     }
@@ -1996,6 +2003,10 @@ private fun LiveScreen(
 ) {
     val todaysEvents = scheduleEvents.filter { it.isTodayOrActive(nowMillis) }
     val onAirCount = entries.count { it.onAir } + todaysEvents.count { it.isLiveAt(nowMillis) }
+    val todayCount = (
+        entries.map { "${it.product.company}|${it.product.eventDayKey()}|${normalizeArtworkTitle(it.product.title)}" } +
+            todaysEvents.map { "${it.company}|${it.date.take(10)}|${normalizeArtworkTitle(it.title)}" }
+        ).distinct().size
     val hasAnything = entries.isNotEmpty() || todaysEvents.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -2008,7 +2019,8 @@ private fun LiveScreen(
                     androidx.tv.material3.Text("AO VIVO / HOJE", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
                     androidx.tv.material3.Text(
                         when {
-                            onAirCount > 0 -> "$onAirCount transmissão(ões) no ar agora"
+                            onAirCount > 0 -> "$onAirCount transmissão(ões) no ar agora · $todayCount show(s) hoje"
+                            todayCount > 0 -> "$todayCount show(s) programado(s) para hoje."
                             hasAnything -> "Eventos de hoje aparecem aqui mesmo sem oferta na JOJOVendas."
                             else -> "Nenhum evento programado para hoje."
                         },
