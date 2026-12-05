@@ -1221,16 +1221,8 @@ fun JojoTvApp() {
                 subtitle = listOf(event.company, event.date).filter(String::isNotBlank).joinToString(" · "),
                 fightCard = matches,
                 emptyMessage = "O catálogo da JOJO Library ainda não trouxe o card deste show.",
-                onChooseSources = { match ->
-                    if (match.sources.isNotEmpty()) {
-                        selectedSourceSelection = PendingSourceSelection(
-                            event = event,
-                            title = match.title,
-                            subtitle = "${event.company} · ${event.title} · ${event.date}",
-                            sources = match.sources,
-                        )
-                    }
-                },
+                showSourcesAvailable = event.availableVideoSources().isNotEmpty(),
+                onChooseSources = ::requestFightSources.bind(event),
                 onDismiss = { selectedCardEvent = null },
             )
         }
@@ -2690,6 +2682,7 @@ private fun FightCardDialog(
     subtitle: String,
     fightCard: List<FightCardMatch>,
     emptyMessage: String,
+    showSourcesAvailable: Boolean = false,
     onChooseSources: (FightCardMatch) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -2722,15 +2715,15 @@ private fun FightCardDialog(
                             androidx.tv.material3.Text(match.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             if (match.participants.isNotBlank() && match.participants != match.title) androidx.tv.material3.Text(match.participants, color = Muted, fontSize = 13.sp)
                             if (match.stipulation.isNotBlank()) androidx.tv.material3.Text(match.stipulation, color = Gold, fontSize = 12.sp)
-                            if (match.sources.isNotEmpty()) {
+                            if (match.sources.isNotEmpty() || showSourcesAvailable) {
                                 FocusAction(
-                                    "ASSISTIR LUTA · ESCOLHER FONTE",
+                                    if (match.sources.isNotEmpty()) "ASSISTIR LUTA · ESCOLHER FONTE" else "VER NO SHOW COMPLETO",
                                     compact = true,
-                                    primary = true,
+                                    primary = match.sources.isNotEmpty(),
                                     onClick = { onChooseSources(match) },
                                 )
                             } else {
-                                androidx.tv.material3.Text("Sem vídeo individual vinculado a esta luta.", color = Muted, fontSize = 11.sp)
+                                androidx.tv.material3.Text("Sem vídeo individual nem vídeo do show vinculado.", color = Muted, fontSize = 11.sp)
                             }
                         }
                     }
