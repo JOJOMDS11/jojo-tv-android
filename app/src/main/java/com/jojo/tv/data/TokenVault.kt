@@ -51,11 +51,8 @@ class TokenVault(context: Context) {
     }
 
     fun clear() {
-        val ok = prefs.edit()
-            .remove(TOKEN_KEY)
-            .remove(WATCH_SESSION_KEY)
-            .commit()
-        if (!ok) throw IOException("Não foi possível limpar os dados seguros desta TV.")
+        // Clearing local credentials must never crash the TV navigation flow.
+        prefs.edit().remove(TOKEN_KEY).remove(WATCH_SESSION_KEY).commit()
     }
 
     private fun encrypt(value: String): String {
@@ -83,9 +80,7 @@ class TokenVault(context: Context) {
     }
 
     private fun persistRemove(key: String) {
-        if (!prefs.edit().remove(key).commit()) {
-            throw IOException("Não foi possível atualizar o estado seguro desta TV.")
-        }
+        prefs.edit().remove(key).commit()
     }
 
     private fun getOrCreateKey(): SecretKey {

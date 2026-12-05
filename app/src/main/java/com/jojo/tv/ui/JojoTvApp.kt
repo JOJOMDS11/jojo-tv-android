@@ -193,21 +193,6 @@ fun JojoTvApp() {
         )
     }
 
-    val livePpvCount = ownedProducts.count { it.watchEnabled && it.isLiveAt(nowMillis) }
-    // AO VIVO lista o PPV do momento mesmo sem compra: comprado => assistir; não comprado => comprar (ou "já comprei").
-    val liveEntries: List<LiveEntry> = (
-        ownedProducts.map { productWithCover(it) to true } + ppvProducts.map { productWithCover(it) to false }
-        )
-        .groupBy { (product, _) -> product.eventId.ifBlank { product.id } }
-        .map { (_, group) -> group.firstOrNull { it.second } ?: group.first() }
-        .filter { (product, owned) ->
-            product.isOnAirOrToday(nowMillis) ||
-                (owned && product.watchEnabled && product.eventDayKey().isBlank() && !product.hasEndedAt(nowMillis))
-        }
-        .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis) || product.watchEnabled) }
-        .sortedByDescending { it.onAir }
-    val liveCount = liveEntries.count { it.onAir }
-
     fun toggleFavoriteCompany(company: String) {
         val next = if (company in favoriteCompanies) favoriteCompanies - company else favoriteCompanies + company
         favoriteCompanies = next
@@ -229,6 +214,22 @@ fun JojoTvApp() {
             .ifBlank { companyFallbackArtwork(product.company) }
         return if (cover.isBlank()) product else product.copy(posterUrl = cover)
     }
+
+
+    val livePpvCount = ownedProducts.count { it.watchEnabled && it.isLiveAt(nowMillis) }
+    // AO VIVO lista o PPV do momento mesmo sem compra: comprado => assistir; não comprado => comprar (ou "já comprei").
+    val liveEntries: List<LiveEntry> = (
+        ownedProducts.map { productWithCover(it) to true } + ppvProducts.map { productWithCover(it) to false }
+        )
+        .groupBy { (product, _) -> product.eventId.ifBlank { product.id } }
+        .map { (_, group) -> group.firstOrNull { it.second } ?: group.first() }
+        .filter { (product, owned) ->
+            product.isOnAirOrToday(nowMillis) ||
+                (owned && product.watchEnabled && product.eventDayKey().isBlank() && !product.hasEndedAt(nowMillis))
+        }
+        .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis) || product.watchEnabled) }
+        .sortedByDescending { it.onAir }
+    val liveCount = liveEntries.count { it.onAir }
 
     fun refreshMyAccess() {
         val token = deviceToken ?: return
