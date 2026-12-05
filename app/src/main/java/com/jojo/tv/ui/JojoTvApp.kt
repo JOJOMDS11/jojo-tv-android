@@ -1590,6 +1590,28 @@ private data class ExploreIndex(
     val wrestlers: List<Triple<String, String, Int>> = emptyList(),
 )
 
+@Composable
+private fun NewsFightRow(ref: FightRef, onPlay: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickFocus(onClick = onPlay)
+            .clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        RemoteCover(ref.event.thumbnail, "Capa de ${ref.event.title}", Modifier.width(150.dp).height(86.dp), ref.event.company)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            androidx.tv.material3.Text(ref.match.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            androidx.tv.material3.Text("${ref.event.company} · ${ref.event.title} · ${ref.event.date.take(10)}", color = Cyan, fontSize = 12.sp, maxLines = 1)
+            androidx.tv.material3.Text(
+                if (ref.solo) "Vídeo individual próprio" else "Reprodução pelo show completo",
+                color = if (ref.solo) Gold else Muted,
+                fontSize = 11.sp,
+            )
+        }
+        FocusAction(if (ref.solo) "ASSISTIR LUTA" else "VER NO SHOW", primary = ref.solo, compact = true, onClick = onPlay)
+    }
+}
+
 private val WrestlerSplit = Regex("\\s+(?:vs\\.?|v\\.?|versus|def\\.?|defeated)\\s+|\\s+&\\s+|\\s*,\\s*|\\s+and\\s+|\\s*/\\s*", RegexOption.IGNORE_CASE)
 private val ParenText = Regex("\\(.*?\\)")
 
