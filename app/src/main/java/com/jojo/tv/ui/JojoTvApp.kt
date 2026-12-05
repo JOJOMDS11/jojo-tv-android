@@ -862,9 +862,9 @@ fun JojoTvApp() {
 
     BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
         when {
+            selectedSourceSelection != null -> selectedSourceSelection = null
             selectedCardEvent != null -> selectedCardEvent = null
             selectedCardProduct != null -> selectedCardProduct = null
-            selectedSourceSelection != null -> selectedSourceSelection = null
             selectedScheduleEvent != null -> selectedScheduleEvent = null
             disconnectConfirm -> disconnectConfirm = false
             else -> {
