@@ -2465,7 +2465,7 @@ private fun FightCardDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     androidx.tv.material3.Text(
-                        if (fightCard.any { it.sources.isNotEmpty() }) "LUTAS INDIVIDUAIS VINCULADAS" else "CARD DE LUTAS",
+                        "LUTAS INDIVIDUAIS VINCULADAS",
                         color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
                     )
                     androidx.tv.material3.Text(title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2)
@@ -2558,7 +2558,6 @@ private fun EventDetail(
     onChooseSource: () -> Unit,
 ) {
     val sources = event.availableVideoSources()
-    val hasLinkedIndividualFights = event.fightCard.any { it.sources.isNotEmpty() }
     ModalScrim(onDismiss) {
         Row(
             Modifier.fillMaxWidth(0.84f).height(460.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp),
@@ -2585,7 +2584,7 @@ private fun EventDetail(
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (event.fightCard.isNotEmpty()) {
                         FocusAction(
-                            if (hasLinkedIndividualFights) "VER LUTAS INDIVIDUAIS VINCULADAS" else "VER CARD",
+                            "VER LUTAS INDIVIDUAIS VINCULADAS",
                             compact = true,
                             onClick = onViewCard,
                         )
