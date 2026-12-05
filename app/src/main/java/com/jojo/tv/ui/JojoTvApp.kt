@@ -381,7 +381,10 @@ fun JojoTvApp() {
     val livePpvCount = (
         liveEntries.map { "${it.product.company}|${it.product.eventDayKey()}|${normalizeArtworkTitle(it.product.title)}" } +
             todaySchedule.map { "${it.company}|${it.date.take(10)}|${normalizeArtworkTitle(it.title)}" }
-        ).filter { it.count { char -> char == '|' } == 2 }.distinct().size
+        ).filter { key ->
+            val fields = key.split('|')
+            fields.size == 3 && fields[1].isNotBlank() && fields[2].isNotBlank()
+        }.distinct().size
 
     fun refreshMyAccess() {
         val token = deviceToken ?: return
@@ -2013,7 +2016,10 @@ private fun LiveScreen(
     val todayCount = (
         entries.map { "${it.product.company}|${it.product.eventDayKey()}|${normalizeArtworkTitle(it.product.title)}" } +
             todaysEvents.map { "${it.company}|${it.date.take(10)}|${normalizeArtworkTitle(it.title)}" }
-        ).distinct().size
+        ).filter { key ->
+            val fields = key.split('|')
+            fields.size == 3 && fields[1].isNotBlank() && fields[2].isNotBlank()
+        }.distinct().size
     val hasAnything = entries.isNotEmpty() || todaysEvents.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
