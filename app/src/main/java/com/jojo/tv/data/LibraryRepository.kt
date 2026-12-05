@@ -349,6 +349,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     participants = participants,
                     stipulation = cleanString(item, "stipulation").ifBlank { cleanString(item, "type") },
                     sources = parseVideoSources(item.optJSONArray("sources")),
+                    id = firstNonBlank(item, "match_id", "id").ifBlank { "fight-$index" },
                 ))
             }
         }
@@ -614,9 +615,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         return output
     }
 
-    /** Only expose direct public Internet Archive media URLs from the public index.
-     * Private providers/embeds (VK, OK.ru, etc.) are deliberately not auto-played here.
-     */
+    /** Compatibilidade com catálogos antigos que só traziam um arquivo direto do Internet Archive. */
     private fun findPublicArchiveSource(sources: org.json.JSONArray?): Pair<String, String> {
         if (sources == null) return "" to ""
         for (index in 0 until sources.length()) {
