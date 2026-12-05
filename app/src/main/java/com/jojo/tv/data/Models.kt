@@ -156,7 +156,26 @@ internal fun parsePpvTimestamp(raw: String): Long? {
     return null
 }
 
-fun ScheduledLiveEvent.startsAtMillis(): Long? = parsePpvTimestamp(startsAt)
+/**
+ * Horário de início. Se o feed só traz o horário local (ex.: Collision "local_start": "18:00" em America/Chicago
+ * e "brt_start": "21:00"), calcula a partir deles em vez de tratar o show como sem horário.
+ */
+fun ScheduledLiveEvent.startsAtMillis(): Long? {
+    parsePpvTimestamp(startsAt)?.let { return it }
+    val day = date.take(10)
+    if (!day.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return null
+    fun at(time: String, zoneId: String): Long? {
+        val clock = time.trim().take(5)
+        if (!clock.matches(Regex("\\d{1,2}:\\d{2}"))) return null
+        return try {
+            val format = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
+            format.timeZone = TimeZone.getTimeZone(zoneId)
+            format.isLenient = false
+            format.parse(day + " " + clock.padStart(5, '0'))?.time
+        } catch (_: Exception) { null }
+    }
+    return at(brtStart, "America/Sao_Paulo") ?: at(localStart, timezone.ifBlank { "America/Sao_Paulo" })
+}
 
 fun ScheduledLiveEvent.isLiveAt(nowMillis: Long): Boolean {
     val start = startsAtMillis() ?: return false
