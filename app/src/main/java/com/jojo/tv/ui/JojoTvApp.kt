@@ -1304,7 +1304,7 @@ private fun TopBar(
                 selected = destination == Destination.LIVE,
                 compact = true,
                 live = livePpvCount > 0,
-                badgeText = if (livePpvCount > 0) "$livePpvCount" else null,
+                badgeText = if (livePpvCount > 0) "($livePpvCount)" else null,
             ) { onNavigate(Destination.LIVE) }
             listOf(
                 Destination.NEWS to "NOVIDADES",
@@ -1319,7 +1319,7 @@ private fun TopBar(
                         selected = destination == item,
                         compact = true,
                         accent = newStoreCount > 0,
-                        badgeText = newStoreCount.takeIf { it > 0 }?.toString(),
+                        badgeText = newStoreCount.takeIf { it > 0 }?.let { "($it)" },
                     ) { onNavigate(item) }
                 } else {
                     FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
