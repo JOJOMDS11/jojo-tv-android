@@ -1,8 +1,10 @@
 package com.jojo.tv.ui
 
+import android.app.Activity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.webkit.WebChromeClient
@@ -157,6 +159,10 @@ fun PlayerScreen(
     onProgress: (positionMillis: Long, durationMillis: Long) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
+    val wasWindowFullscreen = remember(activity) {
+        activity?.window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0
+    }
     val host = remember(grant.url) { runCatching { java.net.URI(grant.url).host?.lowercase().orEmpty() }.getOrDefault("") }
     val isBilibili = host == "bilibili.tv" || host.endsWith(".bilibili.tv")
     val isOkRu = host == "ok.ru" || host.endsWith(".ok.ru")
@@ -208,6 +214,10 @@ fun PlayerScreen(
         }
         fullscreenCallbackHolder[0]?.onCustomViewHidden()
         fullscreenCallbackHolder[0] = null
+        if (activity != null) {
+            if (wasWindowFullscreen) activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        }
         webFullscreen = false
     }
     BackHandler(onBack = { if (webFullscreen) exitWebFullscreen() else onExit() })
@@ -228,6 +238,10 @@ fun PlayerScreen(
             }
             webHolder[0] = null
             webRootHolder[0] = null
+            if (activity != null) {
+                if (wasWindowFullscreen) activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
         }
     }
     DisposableEffect(grant.sessionToken) {
@@ -348,8 +362,10 @@ fun PlayerScreen(
                                             callback?.onCustomViewHidden()
                                             return
                                         }
+                                        (view.parent as? ViewGroup)?.removeView(view)
                                         fullscreenViewHolder[0] = view
                                         fullscreenCallbackHolder[0] = callback
+                                        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
                                         this@apply.visibility = View.GONE
                                         container.addView(
                                             view,
