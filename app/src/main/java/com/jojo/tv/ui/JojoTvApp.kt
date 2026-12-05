@@ -668,17 +668,19 @@ fun JojoTvApp() {
         }
     }
 
-    // Busca em "TODAS": o índice inicial só tem uma prévia, então carrega (uma vez) o catálogo de cada companhia.
+    // "Explorar" precisa do catálogo completo, não só da pequena prévia da home.
+    val wantsExploreCatalog = destination == Destination.EXPLORE
     val wantsGlobalSearch = destination == Destination.LIBRARY && selectedCompany == "TODAS" && searchQuery.trim().length >= 2
-    LaunchedEffect(wantsGlobalSearch) {
-        if (!wantsGlobalSearch || fullCatalogDone) return@LaunchedEffect
+    LaunchedEffect(wantsExploreCatalog || wantsGlobalSearch) {
+        if (!(wantsExploreCatalog || wantsGlobalSearch) || fullCatalogDone) return@LaunchedEffect
         fullCatalogLoading = true
         try {
-            val collected = mutableListOf<LibraryEvent>()
+            val collected = fullCatalog.toMutableList()
             for (code in CatalogCompanies) {
                 try {
-                    collected += repository.loadCompany(code)
-                    fullCatalog = collected.toList()
+                    val companyRows = repository.loadCompany(code)
+                    collected += companyRows
+                    fullCatalog = collected.distinctBy { "${it.company}|${it.id}" }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) { /* uma companhia fora do ar não impede a busca nas outras */ }
@@ -978,6 +980,7 @@ fun JojoTvApp() {
                 Destination.EXPLORE -> CommunityScreen(
                     events = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
                         .distinctBy { "${it.company}|${it.id}" },
+                    loading = fullCatalogLoading,
                     searchQuery = communitySearchQuery,
                     onSearch = { communitySearchQuery = it },
                     onOpen = { selectedEvent = it },
