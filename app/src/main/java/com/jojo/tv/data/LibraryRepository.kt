@@ -3,7 +3,12 @@ package com.jojo.tv.data
 import org.json.JSONObject
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
-    private val companyCache = mutableMapOf<String, List<LibraryEvent>>()
+    // Os catálogos completos de cada companhia são grandes. Mantém apenas os dois mais recentes
+    // em memória; a busca global já mantém seus próprios resultados e não precisa duplicar os 10 arquivos.
+    private val companyCache: MutableMap<String, List<LibraryEvent>> =
+        java.util.Collections.synchronizedMap(object : java.util.LinkedHashMap<String, List<LibraryEvent>>(4, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LibraryEvent>>?): Boolean = size > 2
+        })
     private var sourceCache: SourceCatalogue? = null
 
     /** Fontes do updates.json, sem presumir que todos os vídeos estejam no Bilibili. */

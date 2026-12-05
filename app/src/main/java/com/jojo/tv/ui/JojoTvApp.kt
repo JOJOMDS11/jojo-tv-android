@@ -183,6 +183,9 @@ fun JojoTvApp() {
     var onlyPpv by remember { mutableStateOf(false) }
     var companyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var companyLoading by remember { mutableStateOf(false) }
+    var exploreCompany by remember { mutableStateOf("TODAS") }
+    var exploreCompanyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
+    var exploreCompanyLoading by remember { mutableStateOf(false) }
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedSourceSelection by remember { mutableStateOf<PendingSourceSelection?>(null) }
@@ -844,6 +847,26 @@ fun JojoTvApp() {
         }
     }
 
+    LaunchedEffect(destination, exploreCompany) {
+        if (destination != Destination.EXPLORE || exploreCompany == "TODAS") {
+            exploreCompanyEvents = emptyList()
+            exploreCompanyLoading = false
+            return@LaunchedEffect
+        }
+        exploreCompanyLoading = true
+        exploreCompanyEvents = libraryEvents.filter { it.company.equals(exploreCompany, true) }
+        try {
+            val rows = repository.loadCompany(exploreCompany.lowercase())
+            if (rows.isNotEmpty()) exploreCompanyEvents = rows
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            contentError = "Catálogo de $exploreCompany indisponível; usando o índice rápido. ${error.message.orEmpty()}"
+        } finally {
+            exploreCompanyLoading = false
+        }
+    }
+
     LaunchedEffect(selectedCompany, libraryEvents.size) {
         if (selectedCompany == "TODAS") {
             companyEvents = emptyList()
@@ -1020,22 +1043,29 @@ fun JojoTvApp() {
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
                 Destination.EXPLORE -> {
-                    // Lista estável: não refaz a união de milhares de eventos a cada recomposição.
-                    val exploreEvents = remember(libraryEvents.size, companyEvents.size, fullCatalog.size, scheduleLookupEvents.size, catalogRevision) {
-                        (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
+                    // Explorar usa apenas o índice rápido e, quando o usuário escolhe uma empresa,
+                    // carrega só o catálogo dessa companhia. Nunca concatena os 10 catálogos de uma vez.
+                    val exploreEvents = remember(libraryEvents.size, exploreCompanyEvents.size, catalogRevision, exploreCompany) {
+                        (libraryEvents.toList() + exploreCompanyEvents)
                             .distinctBy { "${it.company}|${it.id}" }
+                    }
+                    val exploreProducts = remember(ownedProducts.size, ppvProducts.size, catalogRevision) {
+                        (ownedProducts.toList() + ppvProducts.toList()).distinctBy { it.eventId.ifBlank { it.id } }
                     }
                     CommunityScreen(
                         events = exploreEvents,
-                        products = (ownedProducts.toList() + ppvProducts.toList()),
+                        products = exploreProducts,
                         withCard = ::eventWithPpvCard,
-                        loading = publicRefreshing || libraryEvents.isEmpty(),
+                        loading = publicRefreshing || libraryEvents.isEmpty() || exploreCompanyLoading,
+                        catalogRevision = catalogRevision,
+                        selectedCompany = exploreCompany,
+                        onSelectCompany = { exploreCompany = it; if (it == "TODAS") communitySearchQuery = "" },
                         searchQuery = communitySearchQuery,
                         onSearch = { communitySearchQuery = it },
                         onPlayFight = ::requestFightSources,
-                        refreshing = publicRefreshing,
+                        onOpenEvent = { selectedEvent = eventWithPpvCard(it) },
+                        refreshing = publicRefreshing || exploreCompanyLoading,
                         onRefresh = ::refreshPublicContent,
-                        catalogRevision = catalogRevision,
                     )
                 }
                 Destination.WATCH -> WatchScreen(
@@ -1660,10 +1690,8 @@ private fun buildExploreIndex(
     for (raw in events + shells) {
         val event = withCard(raw)
         if (event.fightCard.isEmpty() || !isDisplayableEventTitle(event)) continue
-        val showHasVideo = event.availableVideoSources().isNotEmpty()
         for (match in event.fightCard) {
             val solo = match.sources.isNotEmpty()
-            if (!solo && !showHasVideo) continue
             if (!seen.add("${event.company}|${event.id}|${match.id}|${match.title}")) continue
             val names = wrestlerNames(match.participants.ifBlank { match.title })
             val keys = names.map(::normalizeSearch).filter { it.isNotBlank() }.toSet()
@@ -1691,62 +1719,145 @@ private fun CommunityScreen(
     withCard: (LibraryEvent) -> LibraryEvent,
     loading: Boolean,
     catalogRevision: Int,
+    selectedCompany: String,
+    onSelectCompany: (String) -> Unit,
     searchQuery: String,
     onSearch: (String) -> Unit,
     onPlayFight: (LibraryEvent, FightCardMatch) -> Unit,
+    onOpenEvent: (LibraryEvent) -> Unit,
     refreshing: Boolean,
     onRefresh: () -> Unit,
 ) {
-    var area by remember { mutableStateOf(0) }
-    var selectedWrestler by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
-    // A chave não depende da identidade da lista: só refaz o índice quando o conteúdo realmente muda.
-    val signature = events.size * 31 + products.size * 13 + catalogRevision
-    val index by produceState(ExploreIndex(), signature) {
+    var selectedShow by remember(selectedCompany) { mutableStateOf("TODAS") }
+    var selectedYear by remember(selectedCompany) { mutableStateOf(0) }
+    var onlyVideo by remember { mutableStateOf(true) }
+    var oldestFirst by remember { mutableStateOf(false) }
+    var pageIndex by remember { mutableStateOf(0) }
+
+    // Indexa os cards, mas carrega apenas o catálogo da companhia escolhida.
+    val indexKey = "${selectedCompany}|${events.size}|${products.size}|${catalogRevision}"
+    val index by produceState(ExploreIndex(), indexKey) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(events, products, withCard) }
     }
-    val allVideoFights = remember(index) {
-        index.fights.filter {
-            it.event.thumbnail.isNotBlank() &&
-                (it.match.sources.isNotEmpty() || it.event.availableVideoSources().isNotEmpty())
-        }
-    }
-    var refreshOffset by remember { mutableStateOf(0) }
-    val visibleFights = remember(allVideoFights, refreshOffset) {
-        if (allVideoFights.isEmpty()) emptyList() else (0 until minOf(6, allVideoFights.size)).map { allVideoFights[(it + refreshOffset) % allVideoFights.size] }
-    }
     val queryKey = remember(searchQuery) { normalizeSearch(searchQuery) }
-    val suggestions = remember(index, queryKey, selectedWrestler) {
-        if (selectedWrestler != null || queryKey.length < 2) emptyList()
+    val companyOptions = remember(index) {
+        (listOf("TODAS") + CatalogCompanies + index.fights.map { it.event.company.uppercase() }).distinct()
+    }
+    val companyFights = remember(index, selectedCompany) {
+        if (selectedCompany == "TODAS") index.fights
+        else index.fights.filter { it.event.company.equals(selectedCompany, true) }
+    }
+    val showOptions = remember(companyFights) {
+        (listOf("TODAS") + companyFights.map {
+            it.event.brand.ifBlank { it.event.show }.ifBlank { "Outros / Especiais" }
+        }).distinct().sortedWith(compareBy<String> { if (it == "TODAS") 0 else 1 }.thenBy { it })
+    }
+    val yearOptions = remember(companyFights) {
+        companyFights.mapNotNull {
+            it.event.year.takeIf { year -> year > 0 } ?: it.event.date.take(4).toIntOrNull()
+        }.distinct().sortedDescending()
+    }
+    val suggestions = remember(index, queryKey) {
+        if (queryKey.length < 2) emptyList()
         else {
             val tokens = queryKey.split(' ').filter(String::isNotBlank)
-            index.wrestlers.filter { (key, _, _) -> tokens.all { key.contains(it) } }
+            index.wrestlers
+                .filter { (key, _, _) -> tokens.all { key.contains(it) } }
                 .sortedBy { (key, _, _) -> if (key.startsWith(tokens.first())) 0 else 1 }
-                .take(8)
+                .take(6)
         }
     }
-    val wrestlerFights = remember(index, selectedWrestler) {
-        selectedWrestler?.let { chosen -> index.fights.filter { chosen.first in it.nameKeys } }.orEmpty()
+    val filteredFights = remember(index, selectedCompany, selectedShow, selectedYear, onlyVideo, oldestFirst, queryKey) {
+        val tokens = queryKey.split(' ').filter(String::isNotBlank)
+        index.fights.asSequence()
+            .filter { ref -> selectedCompany == "TODAS" || ref.event.company.equals(selectedCompany, true) }
+            .filter { ref ->
+                val show = ref.event.brand.ifBlank { ref.event.show }.ifBlank { "Outros / Especiais" }
+                selectedShow == "TODAS" || show.equals(selectedShow, true)
+            }
+            .filter { ref ->
+                val year = ref.event.year.takeIf { it > 0 } ?: ref.event.date.take(4).toIntOrNull()
+                selectedYear == 0 || year == selectedYear
+            }
+            .filter { ref ->
+                !onlyVideo || ref.match.sources.isNotEmpty() || ref.event.availableVideoSources().isNotEmpty()
+            }
+            .filter { ref ->
+                tokens.isEmpty() || run {
+                    val searchable = normalizeSearch(
+                        listOf(
+                            ref.match.title, ref.match.participants, ref.match.stipulation,
+                            ref.event.title, ref.event.company, ref.event.show, ref.event.brand, ref.event.date,
+                        ).joinToString(" ")
+                    )
+                    tokens.all { searchable.contains(it) }
+                }
+            }
+            .let { sequence ->
+                if (oldestFirst) sequence.sortedBy { it.event.date }
+                else sequence.sortedByDescending { it.event.date }
+            }
+            .distinctBy { "${it.event.company}|${it.event.id}|${it.match.id}|${it.match.title}" }
+            .toList()
+    }
+    val pageCount = maxOf(1, (filteredFights.size + 5) / 6)
+    val safePage = pageIndex.coerceIn(0, pageCount - 1)
+    val visibleFights = remember(filteredFights, safePage) { filteredFights.drop(safePage * 6).take(6) }
+
+    LaunchedEffect(selectedCompany, selectedShow, selectedYear, onlyVideo, oldestFirst, queryKey) {
+        pageIndex = 0
     }
     val listState = rememberLazyListState()
 
     @Composable
     fun FightRow(ref: FightRef) {
+        val hasOwnVideo = ref.match.sources.isNotEmpty()
+        val hasShowVideo = ref.event.availableVideoSources().isNotEmpty()
+        val hasPlayableVideo = hasOwnVideo || hasShowVideo
         Row(
-            Modifier.fillMaxWidth().clickFocus { onPlayFight(ref.event, ref.match) }
-                .clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(15.dp),
         ) {
             RemoteCover(ref.event.thumbnail, "Capa de ${ref.event.title}", Modifier.width(150.dp).height(86.dp), ref.event.company)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                androidx.tv.material3.Text(ref.match.title, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                androidx.tv.material3.Text("${ref.event.company} · ${ref.event.title} · ${ref.event.date.take(10)}", color = Cyan, fontSize = 13.sp, maxLines = 1)
+                androidx.tv.material3.Text(ref.match.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                 androidx.tv.material3.Text(
-                    if (ref.solo) "Luta completa com vídeo próprio · ${ref.match.sources.size} fonte(s)" else "Dentro do show completo (abre o show)",
-                    color = if (ref.solo) Gold else Muted, fontSize = 12.sp,
+                    "${ref.event.company} · ${ref.event.brand.ifBlank { ref.event.show }} · ${ref.event.title} · ${ref.event.date.take(10)}",
+                    color = Cyan, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                if (ref.match.stipulation.isNotBlank()) {
+                    androidx.tv.material3.Text(ref.match.stipulation, color = Muted, fontSize = 11.sp, maxLines = 1)
+                }
+                Tag(
+                    when {
+                        hasOwnVideo -> "VÍDEO INDIVIDUAL"
+                        hasShowVideo -> "NO SHOW COMPLETO"
+                        else -> "SEM VÍDEO CADASTRADO"
+                    },
+                    when {
+                        hasOwnVideo -> Gold
+                        hasShowVideo -> Cyan
+                        else -> Muted
+                    },
                 )
             }
-            FocusAction(if (ref.solo) "ASSISTIR LUTA" else "VER NO SHOW", primary = ref.solo, compact = true) { onPlayFight(ref.event, ref.match) }
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                FocusAction(
+                    when {
+                        hasOwnVideo -> "ASSISTIR LUTA"
+                        hasShowVideo -> "VER NO SHOW"
+                        else -> "VER CARD"
+                    },
+                    primary = hasPlayableVideo,
+                    compact = true,
+                    onClick = {
+                        if (hasPlayableVideo) onPlayFight(ref.event, ref.match)
+                        else onOpenEvent(ref.event)
+                    },
+                )
+                FocusAction("VER CARD", compact = true, onClick = { onOpenEvent(ref.event) })
+            }
         }
     }
 
@@ -1754,75 +1865,140 @@ private fun CommunityScreen(
         Modifier.fillMaxSize(),
         state = listState,
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("Explorar Wrestling", color = White, fontSize = 32.sp, fontWeight = FontWeight.Black)
-                    androidx.tv.material3.Text("Shows completos com vídeo · lutas vinculadas · pesquisa por lutador.", color = Muted, fontSize = 14.sp)
+                    androidx.tv.material3.Text("EXPLORAR", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text(
+                        "Lutas dos cards da Biblioteca · filtros por companhia, programa, ano e vídeo",
+                        color = Muted, fontSize = 13.sp,
+                    )
                 }
-                FocusAction(if (refreshing) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = { refreshOffset += 6; onRefresh() })
+                FocusAction(
+                    if (refreshing) "ATUALIZANDO…" else "⟳ ATUALIZAR",
+                    compact = true,
+                    onClick = { pageIndex = 0; onRefresh() },
+                )
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                FocusAction("LUTAS COMPLETAS INDIVIDUAIS", selected = area == 0, compact = true) { area = 0 }
-                FocusAction("PESQUISAR LUTADORES", selected = area == 1, compact = true) { area = 1 }
-            }
-        }
-        if (loading && index.fights.isEmpty()) {
-            item { androidx.tv.material3.Text("Carregando o catálogo…", color = Cyan, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-        }
-        if (area == 0) {
-            item {
-                androidx.tv.material3.Text(
-                    "${visibleFights.size} lutas em destaque · ${allVideoFights.size} disponíveis no catálogo com vídeo",
-                    color = Muted, fontSize = 13.sp,
-                )
-            }
-            if (visibleFights.isEmpty()) {
-                item { EmptyRail(if (loading) "Carregando lutas com vídeo no acervo…" else "Nenhuma luta vinculada a um show com vídeo foi encontrada. Atualize o catálogo para tentar novamente.") }
-            }
-            items(visibleFights, key = { "video-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { FightRow(it) }
-        } else {
-            item {
-                SearchField(
-                    value = searchQuery,
-                    onValueChange = { selectedWrestler = null; onSearch(it) },
-                    placeholder = "Digite o nome ou sobrenome do lutador · ex.: will",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            selectedWrestler?.let { chosen ->
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        androidx.tv.material3.Text("LUTADOR: ${chosen.second} · ${wrestlerFights.size} luta(s) com show ou vídeo próprio", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        FocusAction("TROCAR LUTADOR", compact = true) { selectedWrestler = null; onSearch("") }
-                    }
-                }
-                if (wrestlerFights.isEmpty()) item { EmptyRail("Nenhuma luta de ${chosen.second} tem show ou vídeo próprio vinculado.") }
-                items(wrestlerFights.take(150), key = { "wr-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { FightRow(it) }
-            }
-            if (selectedWrestler == null) {
-                when {
-                    queryKey.length < 2 -> item { androidx.tv.material3.Text("Digite 2 letras ou mais. Ex.: \"will\" mostra William Regal, Will Ospreay…", color = Muted, fontSize = 14.sp) }
-                    suggestions.isEmpty() -> item { EmptyRail("Nenhum lutador encontrado para \"${searchQuery.trim()}\" nas lutas que têm show ou vídeo vinculado.") }
-                    else -> {
-                        item { androidx.tv.material3.Text("Escolha o lutador:", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                        items(suggestions, key = { "sug-${it.first}" }) { chosen ->
-                            Row(
-                                Modifier.fillMaxWidth().clickFocus { selectedWrestler = chosen; onSearch(chosen.second) }
-                                    .clip(RoundedCornerShape(12.dp)).background(Panel2).padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                androidx.tv.material3.Text(chosen.second, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                androidx.tv.material3.Text("${chosen.third} luta(s)", color = Muted, fontSize = 13.sp)
+            androidx.tv.material3.Text("COMPANHIA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(companyOptions, key = { "explore-company-$it" }) { company ->
+                    FocusAction(
+                        company,
+                        selected = selectedCompany == company,
+                        compact = true,
+                        onClick = {
+                            if (selectedCompany != company) {
+                                onSelectCompany(company)
+                                selectedShow = "TODAS"
+                                selectedYear = 0
                             }
+                        },
+                    )
+                }
+            }
+        }
+        item {
+            SearchField(
+                value = searchQuery,
+                onValueChange = onSearch,
+                placeholder = "Buscar lutador ou luta · ex.: Will Ospreay",
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (suggestions.isNotEmpty() && queryKey.length >= 2) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.tv.material3.Text("LUTADORES ENCONTRADOS", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(suggestions, key = { "explore-wrestler-${it.first}" }) { wrestler ->
+                            FocusAction(
+                                "${wrestler.second} · ${wrestler.third} lutas",
+                                compact = true,
+                                onClick = { onSearch(wrestler.second) },
+                            )
                         }
                     }
                 }
             }
+        }
+        if (showOptions.size > 1) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.tv.material3.Text("SHOW / BRAND", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(showOptions, key = { "explore-show-$it" }) { show ->
+                            FocusAction(show, selected = selectedShow == show, compact = true, onClick = { selectedShow = show })
+                        }
+                    }
+                }
+            }
+        }
+        if (yearOptions.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.tv.material3.Text("ANO", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { FocusAction("TODOS", selected = selectedYear == 0, compact = true, onClick = { selectedYear = 0 }) }
+                        items(yearOptions, key = { "explore-year-$it" }) { year ->
+                            FocusAction(year.toString(), selected = selectedYear == year, compact = true, onClick = { selectedYear = year })
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FocusAction(
+                    if (onlyVideo) "SOMENTE COM VÍDEO: SIM" else "SOMENTE COM VÍDEO: NÃO",
+                    selected = onlyVideo,
+                    compact = true,
+                    onClick = { onlyVideo = !onlyVideo },
+                )
+                FocusAction("RECENTES", selected = !oldestFirst, compact = true, onClick = { oldestFirst = false })
+                FocusAction("ANTIGAS", selected = oldestFirst, compact = true, onClick = { oldestFirst = true })
+            }
+        }
+        item {
+            androidx.tv.material3.Text(
+                "${filteredFights.size} lutas encontradas · mostrando ${visibleFights.size} · página ${safePage + 1}/$pageCount",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        if (loading && index.fights.isEmpty()) {
+            item { EmptyRail("Carregando os cards de luta…") }
+        } else if (visibleFights.isEmpty()) {
+            item {
+                EmptyRail(
+                    if (onlyVideo) "Nenhuma luta com vídeo corresponde aos filtros. Desative SOMENTE COM VÍDEO para ver todos os cards."
+                    else "Nenhuma luta corresponde aos filtros selecionados."
+                )
+            }
+        } else {
+            items(visibleFights, key = { "explore-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { FightRow(it) }
+        }
+        if (filteredFights.size > 6) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FocusAction("ANTERIORES 6", compact = true, onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) })
+                    FocusAction("PRÓXIMAS 6", primary = true, compact = true, onClick = { pageIndex = (safePage + 1).coerceAtMost(pageCount - 1) })
+                }
+            }
+        }
+        if (refreshing || loading || (selectedCompany != "TODAS" && index.fights.isEmpty())) {
+            item { androidx.tv.material3.Text("Sincronizando catálogo…", color = Muted, fontSize = 11.sp) }
         }
     }
 }
