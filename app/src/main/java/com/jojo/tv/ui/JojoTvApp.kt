@@ -336,7 +336,7 @@ fun JojoTvApp() {
     // public-library event thumbnail so those offers still have real artwork.
     fun productWithCover(product: PpvProduct): PpvProduct {
         if (product.posterUrl.isNotBlank()) return product
-        val knownEvents = libraryEvents.toList() + companyEvents
+        val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
         val matchingEvent = knownEvents.firstOrNull { it.id.equals(product.eventId, ignoreCase = true) }
             ?: knownEvents.firstOrNull {
                 if (!it.company.equals(product.company, ignoreCase = true)) return@firstOrNull false
@@ -2946,9 +2946,11 @@ private fun scheduleMatchesProduct(schedule: ScheduledLiveEvent, product: PpvPro
     val wanted = normalizeArtworkTitle(schedule.title)
     val show = normalizeArtworkTitle(schedule.show)
     val actual = normalizeArtworkTitle(product.title)
-    val titleMatches = actual == wanted || actual == show || wanted.contains(actual) || actual.contains(show)
-    if (!titleMatches) return false
     val productDate = product.eventDate.take(10)
+    val titleMatches = actual == wanted || actual == show ||
+        (actual.length >= 6 && wanted.length >= 6 && (wanted.contains(actual) || actual.contains(wanted))) ||
+        (actual.isNotBlank() && show.isNotBlank() && (actual.contains(show) || show.contains(actual)))
+    if (!titleMatches && (productDate.isBlank() || productDate != schedule.date.take(10))) return false
     return productDate.isBlank() || productDate == schedule.date.take(10) ||
         (schedule.startsAt.isNotBlank() && product.eventStartsAt.take(10) == schedule.startsAt.take(10))
 }
