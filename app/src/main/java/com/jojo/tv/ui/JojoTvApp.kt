@@ -897,7 +897,7 @@ fun JojoTvApp() {
                     val eventId = activeGrant.eventId
                     if (eventId.isNotBlank()) {
                         if (duration > 0L && position >= duration - 45_000L) {
-                            tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").apply()
+                            tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").remove("resume_company").apply()
                             if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
                         } else if (position >= 10_000L) {
                             tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
