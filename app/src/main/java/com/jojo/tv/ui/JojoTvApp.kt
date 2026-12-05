@@ -478,6 +478,9 @@ fun JojoTvApp() {
             return
         }
         val savedPosition = tvPreferences.getLong("resume_${event.id}", 0L).coerceAtLeast(0L)
+        tvPreferences.edit().putString("resume_company", event.company.lowercase()).apply()
+        continueWatchingEvent = event
+        continueWatchingPosition = savedPosition
         playbackGrant = PlaybackGrant(
             title = playbackTitle,
             type = chosen.playbackType,
@@ -705,8 +708,17 @@ fun JojoTvApp() {
             libraryEvents.clear()
             libraryEvents.addAll(repository.loadLibrary())
             val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
-            continueWatchingEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
-            continueWatchingPosition = if (continueWatchingEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
+            var savedEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
+            if (savedEvent == null && savedEventId.isNotBlank()) {
+                val savedCompany = tvPreferences.getString("resume_company", "").orEmpty()
+                if (savedCompany.isNotBlank()) {
+                    val companyRows = runCatching { repository.loadCompany(savedCompany) }.getOrDefault(emptyList())
+                    savedEvent = companyRows.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
+                    if (companyRows.isNotEmpty()) companyEvents = companyRows
+                }
+            }
+            continueWatchingEvent = savedEvent
+            continueWatchingPosition = if (savedEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
         } catch (error: Exception) {
             contentError = "Não foi possível carregar o acervo agora. ${error.message.orEmpty()}"
         }
@@ -872,7 +884,9 @@ fun JojoTvApp() {
                             if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
                         } else if (position >= 10_000L) {
                             tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
-                            continueWatchingEvent = libraryEvents.firstOrNull { it.id == eventId }
+                            val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+                            continueWatchingEvent = knownEvents.firstOrNull { it.id == eventId }
+                                ?: continueWatchingEvent?.takeIf { it.id == eventId }
                             continueWatchingPosition = position
                         }
                     }
