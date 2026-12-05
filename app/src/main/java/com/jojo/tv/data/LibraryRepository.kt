@@ -4,74 +4,79 @@ import org.json.JSONObject
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     private val companyCache = mutableMapOf<String, List<LibraryEvent>>()
-    private var bilibiliCache: BilibiliCatalogue? = null
+    private var sourceCache: SourceCatalogue? = null
 
-    /** Fontes do Bilibili: id do evento -> página do vídeo, e eventos que só existem no updates.json. */
-    private class BilibiliCatalogue(val byId: Map<String, String>, val extras: List<LibraryEvent>)
+    /** Fontes do updates.json, sem presumir que todos os vídeos estejam no Bilibili. */
+    private class SourceCatalogue(
+        val byId: Map<String, List<LibraryVideoSource>>,
+        val extras: List<LibraryEvent>,
+    )
 
-    /**
-     * As fontes do Bilibili não estão nos <empresa>.json: vivem no updates.json (e em edições manuais).
-     * Falha de rede aqui não derruba o acervo; só fica sem Bilibili até a próxima tentativa.
-     */
-    private suspend fun loadBilibili(): BilibiliCatalogue {
-        bilibiliCache?.let { return it }
-        val byId = mutableMapOf<String, String>()
+    private suspend fun loadSourceCatalogue(): SourceCatalogue {
+        sourceCache?.let { return it }
+        val byId = mutableMapOf<String, List<LibraryVideoSource>>()
         val extras = mutableListOf<LibraryEvent>()
         var complete = true
         try {
-            val events = api.get("${NetworkApi.LIBRARY_BASE}/updates.json").optJSONArray("events")
+            val events = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_refresh=${System.currentTimeMillis()}").optJSONArray("events")
             if (events != null) for (index in 0 until events.length()) {
                 val row = events.optJSONObject(index) ?: continue
-                val url = BilibiliLinks.fromSources(row.optJSONArray("sources"))
-                val id = row.optString("id")
-                if (url.isBlank() || id.isBlank()) continue
-                byId[id] = url
-                val title = row.optString("title").ifBlank { row.optString("show") }
-                val company = row.optString("company")
-                if (title.isBlank() || company.isBlank()) continue
-                val show = row.optString("show")
-                extras += LibraryEvent(
-                    id = id,
-                    company = company.uppercase(),
-                    title = title,
-                    date = row.optString("date"),
-                    year = row.optInt("year"),
-                    thumbnail = httpsOnly(row.optString("thumbnail")),
-                    description = "",
-                    durationSeconds = 0.0,
-                    hasExternalSources = true,
-                    show = show,
-                    isPpv = show.trim().lowercase() in PPV_SHOWS,
-                    brand = show.trim(),
-                    bilibiliUrl = url,
-                )
+                val id = row.optString("id").trim()
+                val company = row.optString("company").trim()
+                val date = row.optString("date").take(10)
+                val title = row.optString("title").ifBlank { row.optString("show") }.trim()
+                if (id.isBlank() || company.isBlank() || title.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) continue
+                if (row.optBoolean("provisional", false)) continue
+                val sources = parseVideoSources(row.optJSONArray("sources"))
+                if (sources.isNotEmpty()) byId[id] = sources
+                toEvent(company, row, index, requirePublicVideo = false)?.let(extras::add)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) { complete = false }
+        } catch (_: Exception) {
+            complete = false
+        }
         try {
-            // Edições manuais: só anexam o Bilibili a eventos que já existem no catálogo.
+            // Edições manuais também podem adicionar qualquer fonte suportada, não apenas Bilibili.
             val edits = api.get("${NetworkApi.LIBRARY_BASE}/config/event_edits.json").optJSONObject("events")
             if (edits != null) {
                 val keys = edits.keys()
                 while (keys.hasNext()) {
                     val id = keys.next()
-                    val url = BilibiliLinks.fromSources(edits.optJSONObject(id)?.optJSONArray("added"))
-                    if (url.isNotBlank()) byId.putIfAbsent(id, url)
+                    val added = parseVideoSources(edits.optJSONObject(id)?.optJSONArray("added"))
+                    if (added.isNotEmpty()) byId[id] = (byId[id].orEmpty() + added).distinctBy { it.url }
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) { /* arquivo opcional */ }
-        val result = BilibiliCatalogue(byId, extras)
-        if (complete) bilibiliCache = result
+        val result = SourceCatalogue(byId, extras)
+        if (complete) sourceCache = result
         return result
+    }
+
+    private fun mergeFeedEvent(primary: LibraryEvent, extra: LibraryEvent): LibraryEvent {
+        val sources = (primary.sources + extra.sources).distinctBy { it.url }
+        return primary.copy(
+            thumbnail = primary.thumbnail.ifBlank { extra.thumbnail },
+            description = primary.description.ifBlank { extra.description },
+            publicPlaybackUrl = primary.publicPlaybackUrl.ifBlank { extra.publicPlaybackUrl },
+            publicPlaybackType = primary.publicPlaybackType.ifBlank { extra.publicPlaybackType },
+            hasExternalSources = primary.hasExternalSources || extra.hasExternalSources || sources.isNotEmpty(),
+            fightCard = primary.fightCard.ifEmpty { extra.fightCard },
+            bilibiliUrl = primary.bilibiliUrl.ifBlank { extra.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() } },
+            sources = sources,
+            venue = primary.venue.ifBlank { extra.venue },
+            location = primary.location.ifBlank { extra.location },
+            officialUrl = primary.officialUrl.ifBlank { extra.officialUrl },
+            addedAtMillis = maxOf(primary.addedAtMillis, extra.addedAtMillis),
+        )
     }
 
     /** Limpa os caches locais para que a atualização manual leia os JSONs publicados novamente. */
     fun invalidateCaches() {
         companyCache.clear()
-        bilibiliCache = null
+        sourceCache = null
     }
 
     /** Prévia rápida da home. A ordem usa a data de aprovação no feed de novidades, não a data histórica do show. */
@@ -103,54 +108,128 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             val rows = companies.optJSONArray(company) ?: continue
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
-                toEvent(company, row, index, requirePublicVideo = true)?.let { event ->
+                toEvent(company, row, index, requirePublicVideo = false)?.let { event ->
                     results += event.copy(addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis)
                 }
             }
         }
-        return sortNewsEvents(results)
+        val feed = loadSourceCatalogue()
+        val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
+        val enriched = results.map { event ->
+            val sources = (event.sources + feed.byId[event.id].orEmpty()).distinctBy { it.url }
+            event.copy(
+                sources = sources,
+                hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
+                bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
+            )
+        }.toMutableList()
+        val indexByKey = enriched.indices.associateBy { index ->
+            val event = enriched[index]
+            "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
+        }.toMutableMap()
+        feed.extras.forEach { extra ->
+            val key = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
+            val existingIndex = indexByKey[key]
+            if (existingIndex != null) {
+                enriched[existingIndex] = mergeFeedEvent(enriched[existingIndex], extra)
+            } else if (extra.date.take(10) >= recentCutoff || extra.sources.isNotEmpty()) {
+                indexByKey[key] = enriched.size
+                enriched += extra
+            }
+        }
+        return sortNewsEvents(enriched)
     }
 
     /** Agenda oficial separada da loja: não exige produto, preço ou configuração de venda. */
     suspend fun loadLiveSchedule(): List<ScheduledLiveEvent> {
-        val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json?tv_refresh=${System.currentTimeMillis()}")
-        val rows = root.optJSONArray("events") ?: return emptyList()
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                if (row.optBoolean("provisional", false)) continue
-                val id = row.optString("id").trim()
-                val title = row.optString("title").ifBlank { row.optString("show") }.trim()
-                if (id.isBlank() || title.isBlank()) continue
-                val status = row.optString("status").trim()
-                if (status.equals("cancelled", true) || status.equals("canceled", true)) continue
-                add(
-                    ScheduledLiveEvent(
-                        id = id,
-                        company = row.optString("company").uppercase(),
-                        title = title,
-                        show = row.optString("show"),
-                        date = row.optString("date"),
-                        startsAt = eventStartsAt(row),
-                        endsAt = eventEndsAt(row),
-                        timezone = row.optString("timezone"),
-                        localStart = row.optString("local_start"),
-                        brtStart = row.optString("brt_start"),
-                        venue = row.optString("venue"),
-                        officialUrl = httpsOnly(row.optString("official_url")),
-                        status = status,
-                        posterUrl = httpsOnly(
-                            row.optString("poster").ifBlank { row.optString("thumbnail") }
-                                .ifBlank { schedulePosterFallback(id, title) }
-                        ),
-                    )
-                )
+        val merged = linkedMapOf<String, ScheduledLiveEvent>()
+
+        fun add(row: JSONObject, index: Int, source: String) {
+            if (row.optBoolean("provisional", false)) return
+            val id = row.optString("id").trim().ifBlank { "$source-$index" }
+            val company = row.optString("company").trim().uppercase()
+            val title = firstNonBlank(row, "title", "show").trim()
+            val date = firstNonBlank(row, "date", "event_date").take(10)
+            if (company.isBlank() || title.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return
+            val status = row.optString("status").trim()
+            if (status.equals("cancelled", true) || status.equals("canceled", true)) return
+            val event = ScheduledLiveEvent(
+                id = id,
+                company = company,
+                title = title,
+                show = row.optString("show"),
+                date = date,
+                startsAt = eventStartsAt(row),
+                endsAt = eventEndsAt(row),
+                timezone = row.optString("timezone"),
+                localStart = row.optString("local_start"),
+                brtStart = row.optString("brt_start"),
+                venue = firstNonBlank(row, "venue", "arena"),
+                location = firstNonBlank(row, "location", "city"),
+                officialUrl = httpsOnly(firstNonBlank(row, "official_url", "officialUrl")),
+                status = status,
+                posterUrl = httpsOnly(firstNonBlank(row, "poster", "poster_url", "event_poster_url", "thumbnail", "image_url"))
+                    .ifBlank { schedulePosterFallback(id, title, date) },
+                description = firstNonBlank(row, "description", "summary", "synopsis"),
+            )
+            val key = "$company|$date|${normalizeEventTitle(title)}"
+            val previous = merged[key]
+            merged[key] = if (previous == null) event else previous.copy(
+                startsAt = previous.startsAt.ifBlank { event.startsAt },
+                endsAt = previous.endsAt.ifBlank { event.endsAt },
+                timezone = previous.timezone.ifBlank { event.timezone },
+                localStart = previous.localStart.ifBlank { event.localStart },
+                brtStart = previous.brtStart.ifBlank { event.brtStart },
+                venue = previous.venue.ifBlank { event.venue },
+                location = previous.location.ifBlank { event.location },
+                officialUrl = previous.officialUrl.ifBlank { event.officialUrl },
+                posterUrl = previous.posterUrl.ifBlank { event.posterUrl },
+                description = previous.description.ifBlank { event.description },
+            )
+        }
+
+        // Programação editorial/manual mantém prioridade, mas não é a única origem do catálogo.
+        try {
+            val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json?tv_refresh=${System.currentTimeMillis()}")
+            val rows = root.optJSONArray("events")
+            if (rows != null) for (index in 0 until rows.length()) {
+                rows.optJSONObject(index)?.let { add(it, index, "schedule") }
             }
-        }.sortedWith(compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title })
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // O feed central ainda poderá preencher a agenda se o arquivo de exceções estiver ausente.
+        }
+
+        try {
+            val root = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_schedule=${System.currentTimeMillis()}")
+            val rows = root.optJSONArray("events")
+            if (rows != null) {
+                val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                    .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
+                val horizon = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                    .format(java.util.Date(System.currentTimeMillis() + 365L * 24L * 60L * 60L * 1000L))
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val date = firstNonBlank(row, "date", "event_date").take(10)
+                    if (date < cutoff || date > horizon) continue
+                    add(row, index, "feed")
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A falha do feed não apaga a programação carregada no arquivo principal.
+        }
+
+        return merged.values.sortedWith(
+            compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title }
+        )
     }
 
-    private fun schedulePosterFallback(id: String, title: String): String = when {
-        id.contains("final-battle-2026", ignoreCase = true) || title.contains("Final Battle 2026", true) ->
+    private fun schedulePosterFallback(id: String, title: String, date: String = ""): String = when {
+        id.contains("finalbattle", ignoreCase = true) || (title.contains("Final Battle", true) && (date.startsWith("2026") || id.contains("2026"))) ->
             "https://www.allelitewrestling.com/imgproxy/kAlrmXe-irlrKI01hLoQ1KR9DNkW2anlOhr42ndfUwM/rs%3Afit%3A3000%3A0%3A0/g%3Ace/q%3A90/aHR0cHM6Ly9zdG9yYWdlLmdvb2dsZWFwaXMuY29tL2FsbGVsaXRld3Jlc3RsaW5nLWNvbS1wcm9kLzIwMjYvMTAvMTkvODFiZGU5ODUtMzRhYi00NTJjLWIxOGMtNGFmNDNkYWJlNWNiLmpwZw.jpg"
         id.contains("worlds-end-2026", ignoreCase = true) || title.contains("Worlds End 2026", true) ->
             "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
@@ -173,7 +252,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                             var index = 0
                             while (reader.hasNext()) {
                                 val row = readAny(reader) as? JSONObject
-                                if (row != null) toEvent(key, row, index, requirePublicVideo = true)?.let { results += it }
+                                if (row != null) toEvent(key, row, index, requirePublicVideo = false)?.let { results += it }
                                 index++
                             }
                             reader.endArray()
@@ -185,12 +264,30 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             reader.endObject()
             results
         }
-        val bilibili = loadBilibili()
-        val knownIds = events.map { it.id }.toSet()
-        val merged = events.map { event ->
-            bilibili.byId[event.id]?.let { event.copy(bilibiliUrl = it, hasExternalSources = true) } ?: event
-        } + bilibili.extras.filter { it.company.equals(key, ignoreCase = true) && it.id !in knownIds && it.publicPlaybackUrl.isNotBlank() }
-        val sorted = sortEvents(merged)
+        val feed = loadSourceCatalogue()
+        val enriched = events.map { event ->
+            val sources = (event.sources + feed.byId[event.id].orEmpty()).distinctBy { it.url }
+            event.copy(
+                sources = sources,
+                hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
+                bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
+            )
+        }.toMutableList()
+        val indexByKey = enriched.indices.associateBy { index ->
+            val event = enriched[index]
+            "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
+        }.toMutableMap()
+        feed.extras.filter { it.company.equals(key, true) && it.date.take(10) >= "2025-01-01" }.forEach { extra ->
+            val eventKey = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
+            val existingIndex = indexByKey[eventKey]
+            if (existingIndex != null) {
+                enriched[existingIndex] = mergeFeedEvent(enriched[existingIndex], extra)
+            } else {
+                indexByKey[eventKey] = enriched.size
+                enriched += extra
+            }
+        }
+        val sorted = sortEvents(enriched)
         companyCache[key] = sorted
         return sorted
     }
@@ -211,8 +308,10 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     private fun toEvent(company: String, row: JSONObject, index: Int, requirePublicVideo: Boolean): LibraryEvent? {
         val title = row.optString("title").ifBlank { row.optString("show") }
         if (title.isBlank()) return null
-        val publicSource = findPublicArchiveSource(row.optJSONArray("sources"))
-        if (requirePublicVideo && publicSource.first.isBlank()) return null
+        val rawSources = row.optJSONArray("sources")
+        val sources = parseVideoSources(rawSources)
+        val publicSource = findPublicArchiveSource(rawSources)
+        if (requirePublicVideo && sources.isEmpty() && publicSource.first.isBlank()) return null
         val show = row.optString("show")
         val brand = row.optString("brand").ifBlank { show }
         return LibraryEvent(
@@ -221,18 +320,22 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             title = title,
             date = row.optString("date"),
             year = row.optInt("year"),
-            thumbnail = httpsOnly(row.optString("thumbnail").ifBlank { row.optString("poster") }),
-            description = row.optString("description"),
+            thumbnail = httpsOnly(firstNonBlank(row, "thumbnail", "poster", "poster_url", "image_url", "event_poster_url")),
+            description = firstNonBlank(row, "description", "summary", "synopsis"),
             durationSeconds = row.optDouble("duration", 0.0),
             publicPlaybackUrl = publicSource.first,
             publicPlaybackType = publicSource.second,
-            hasExternalSources = (row.optJSONArray("sources")?.length() ?: 0) > 0,
+            hasExternalSources = sources.isNotEmpty() || (rawSources?.length() ?: 0) > 0,
             show = show,
             isPpv = show.trim().lowercase() in PPV_SHOWS,
             brand = brand.trim(),
             fightCard = parseFightCard(row),
             addedAtMillis = parsePpvTimestamp(firstNonBlank(row, "approvedAt", "addedAt", "updatedAt"))
                 ?: row.optLong("discoveredAt", 0L),
+            sources = sources,
+            venue = firstNonBlank(row, "venue", "arena"),
+            location = firstNonBlank(row, "location", "city"),
+            officialUrl = httpsOnly(firstNonBlank(row, "official_url", "officialUrl")),
         )
     }
 
@@ -333,6 +436,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     title = title,
                     participants = participants,
                     stipulation = cleanString(item, "stipulation").ifBlank { cleanString(item, "type") },
+                    sources = parseVideoSources(item.optJSONArray("sources")),
+                    id = firstNonBlank(item, "match_id", "id").ifBlank { "fight-$index" },
                 ))
             }
         }
@@ -351,7 +456,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         title = row.optString("event_title").ifBlank { row.optString("name", "PPV") },
                         company = row.optString("company").uppercase(),
                         description = row.optString("description"),
-                        posterUrl = httpsOnly(row.optString("poster_url")),
+                        posterUrl = httpsOnly(firstNonBlank(row, "poster_url", "event_poster_url", "image_url", "thumbnail")),
                         eventDate = row.optString("event_date").ifBlank { row.optString("event_starts_at") },
                         priceCents = row.optLong("price_cents"),
                         watchEnabled = row.optBoolean("watch_enabled"),
@@ -379,7 +484,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         title = row.optString("event_title").ifBlank { row.optString("product_name", "PPV adquirido") },
                         company = row.optString("company").uppercase(),
                         description = row.optString("product_description").ifBlank { row.optString("note") },
-                        posterUrl = httpsOnly(row.optString("poster_url")),
+                        posterUrl = httpsOnly(firstNonBlank(row, "poster_url", "event_poster_url", "image_url", "thumbnail")),
                         eventDate = row.optString("event_date").ifBlank { row.optString("event_starts_at") },
                         priceCents = row.optLong("price_cents"),
                         watchEnabled = row.optBoolean("watch_enabled"),
@@ -458,9 +563,152 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     }
 
 
-    /** Only expose direct public Internet Archive media URLs from the public index.
-     * Private providers/embeds (VK, OK.ru, etc.) are deliberately not auto-played here.
+    private fun normalizeEventTitle(value: String): String =
+        value.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    /**
+     * Converte somente provedores conhecidos para URLs HTTPS. Não abre URLs arbitrárias
+     * fornecidas pelo feed e não trata grade de TV como se fosse link de vídeo.
      */
+    private fun parseVideoSources(rows: org.json.JSONArray?): List<LibraryVideoSource> {
+        if (rows == null) return emptyList()
+        val output = mutableListOf<LibraryVideoSource>()
+        val knownHosts = mapOf(
+            "okru" to setOf("ok.ru", "www.ok.ru", "m.ok.ru"),
+            "bilibili" to setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"),
+            "youtube" to setOf("youtube.com", "www.youtube.com", "www.youtube-nocookie.com", "youtu.be"),
+            "dailymotion" to setOf("dailymotion.com", "www.dailymotion.com", "geo.dailymotion.com", "dai.ly"),
+            "vk" to setOf("vkvideo.ru", "www.vkvideo.ru", "vk.ru", "www.vk.ru", "vk.com", "www.vk.com"),
+            "youku" to setOf("v.youku.com", "player.youku.com"),
+        )
+        for (index in 0 until rows.length()) {
+            val item = rows.optJSONObject(index) ?: continue
+            val rawType = firstNonBlank(item, "type", "provider", "source_type").lowercase()
+            val provider = when (rawType) {
+                "ok", "ok.ru", "odnoklassniki", "okru" -> "okru"
+                "bili", "bilibili.tv", "bilibili" -> "bilibili"
+                "youtube", "yt" -> "youtube"
+                "dm", "dailymotion" -> "dailymotion"
+                "vkvideo", "vk", "vk video" -> "vk"
+                "youku" -> "youku"
+                "archive", "internet_archive" -> "archive"
+                else -> ""
+            }
+            val rawUrl = firstNonBlank(item, "url", "video_url", "source_url", "embed_url", "embedUrl")
+            val videoId = firstNonBlank(item, "videoId", "video_id", "id")
+            var url = ""
+            var playbackType = "iframe"
+            var allowedHosts = emptySet<String>()
+            when (provider) {
+                "archive" -> {
+                    val candidates = buildList {
+                        rawUrl.takeIf(String::isNotBlank)?.let(::add)
+                        val alternatives = item.optJSONArray("urls")
+                        if (alternatives != null) for (i in 0 until alternatives.length()) alternatives.optString(i).takeIf(String::isNotBlank)?.let(::add)
+                    }
+                    for (candidate in candidates) {
+                        val safe = httpsOnly(candidate)
+                        val uri = runCatching { java.net.URI(safe) }.getOrNull() ?: continue
+                        val host = uri.host?.lowercase().orEmpty()
+                        val path = uri.path?.lowercase().orEmpty()
+                        if ((host == "archive.org" || host.endsWith(".archive.org")) &&
+                            path.startsWith("/download/")) {
+                            playbackType = when {
+                                path.endsWith(".mp4") || path.endsWith(".m4v") -> "mp4"
+                                path.endsWith(".mkv") -> "file"
+                                path.endsWith(".m3u8") -> "hls"
+                                path.endsWith(".mpd") -> "dash"
+                                else -> continue
+                            }
+                            url = safe
+                            break
+                        }
+                    }
+                    allowedHosts = emptySet()
+                }
+                "okru" -> {
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val pathId = Regex("/video(?:embed)?/(\\d{8,20})").find(uri?.path.orEmpty())?.groupValues?.getOrNull(1).orEmpty()
+                    val id = videoId.takeIf { it.matches(Regex("\\d{8,20}")) }.orEmpty().ifBlank { pathId }
+                    url = if (id.isNotBlank()) "https://ok.ru/videoembed/$id" else safe.takeIf {
+                        host in knownHosts.getValue("okru") && uri?.path?.startsWith("/video") == true
+                    }.orEmpty()
+                    allowedHosts = knownHosts.getValue("okru")
+                }
+                "bilibili" -> {
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val id = videoId.takeIf { it.matches(Regex("\\d{8,20}")) }.orEmpty()
+                    url = when {
+                        id.isNotBlank() -> "https://www.bilibili.tv/en/video/$id"
+                        host in knownHosts.getValue("bilibili") -> safe
+                        else -> BilibiliLinks.fromSources(org.json.JSONArray().put(item))
+                    }
+                    allowedHosts = knownHosts.getValue("bilibili")
+                }
+                "youtube" -> {
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val id = Regex("(?:youtu\\.be/|youtube(?:-nocookie)?\\.com/(?:embed/|watch\\?.*v=))([A-Za-z0-9_-]{11})")
+                        .find(safe)?.groupValues?.getOrNull(1).orEmpty()
+                    url = if (id.isNotBlank()) "https://www.youtube-nocookie.com/embed/$id" else safe.takeIf { host in knownHosts.getValue("youtube") }.orEmpty()
+                    allowedHosts = knownHosts.getValue("youtube")
+                }
+                "dailymotion" -> {
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    val id = videoId.takeIf { it.matches(Regex("[A-Za-z0-9]{5,40}")) }
+                        ?: Regex("(?:video/|dai\\.ly/)([A-Za-z0-9]{5,40})").find(safe)?.groupValues?.getOrNull(1)
+                    url = if (!id.isNullOrBlank()) "https://www.dailymotion.com/video/$id" else safe.takeIf { host in knownHosts.getValue("dailymotion") }.orEmpty()
+                    allowedHosts = knownHosts.getValue("dailymotion")
+                }
+                "vk" -> {
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    url = safe.takeIf { host in knownHosts.getValue("vk") && uri?.path?.contains("/video") == true }.orEmpty()
+                    allowedHosts = knownHosts.getValue("vk")
+                }
+                "youku" -> {
+                    val safe = httpsOnly(rawUrl)
+                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
+                    val host = uri?.host?.lowercase().orEmpty()
+                    url = safe.takeIf { (host in knownHosts.getValue("youku") && uri?.path?.contains("embed") == true) || host == "v.youku.com" }.orEmpty()
+                    allowedHosts = knownHosts.getValue("youku")
+                }
+            }
+            if (url.isBlank()) continue
+            val label = firstNonBlank(item, "label", "name", "title").ifBlank {
+                when (provider) {
+                    "okru" -> "OK.ru"
+                    "bilibili" -> "Bilibili"
+                    "youtube" -> "YouTube"
+                    "dailymotion" -> "Dailymotion"
+                    "vk" -> "VK Video"
+                    "youku" -> "Youku"
+                    "archive" -> "Internet Archive"
+                    else -> "Fonte"
+                }
+            }
+            val source = LibraryVideoSource(
+                id = firstNonBlank(item, "source_id", "id").ifBlank { "$provider-$index" },
+                provider = provider,
+                label = label,
+                url = url,
+                playbackType = playbackType,
+                allowedHosts = allowedHosts,
+            )
+            if (output.none { it.url == source.url }) output += source
+        }
+        return output
+    }
+
+    /** Compatibilidade com catálogos antigos que só traziam um arquivo direto do Internet Archive. */
     private fun findPublicArchiveSource(sources: org.json.JSONArray?): Pair<String, String> {
         if (sources == null) return "" to ""
         for (index in 0 until sources.length()) {

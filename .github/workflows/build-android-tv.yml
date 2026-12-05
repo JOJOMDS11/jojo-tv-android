@@ -79,10 +79,9 @@ jobs:
           JOJO_TV_KEY_ALIAS: ${{ secrets.JOJO_TV_KEY_ALIAS }}
           JOJO_TV_KEY_PASSWORD: ${{ secrets.JOJO_TV_KEY_PASSWORD }}
         run: |
-          # Keep the release code above the pre-release 0.2.0 (code 2) and
-          # above every earlier run of this workflow, whose code was run_number.
-          RELEASE_CODE=2043
-          RELEASE_NAME="0.2.43"
+          # VersionCode is monotonic: 1.0 must upgrade every previous 0.2.x build.
+          RELEASE_CODE=10000
+          RELEASE_NAME="1.0"
           gradle assembleRelease \
             -PappVersionCode="$RELEASE_CODE" \
             -PappVersionName="$RELEASE_NAME"
@@ -120,11 +119,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="jojo-tv-43"
+          TAG="jojo-tv-100"
+          TITLE="JOJO TV 1.0"
+          NOTES="Primeira versão 1.0 do JOJO TV. Inclui o novo Explorar, filtros de shows e lutas individuais, escolha de fontes pelo player interno, Continue Assistindo e melhorias em Ao Vivo e Loja. O aplicativo verifica esta release ao iniciar."
 
-          gh release create "$TAG" \
-            release/JOJO-TV.apk \
-            release/jojo-tv-update.json \
-            --title "JOJO TV 0.2.43" \
-            --notes "Versão automática do JOJO TV. O aplicativo verifica esta release ao iniciar." \
-            --latest
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG já existe; substituindo os arquivos publicados."
+            gh release upload "$TAG" \
+              release/JOJO-TV.apk \
+              release/jojo-tv-update.json \
+              --clobber
+            gh release edit "$TAG" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          else
+            gh release create "$TAG" \
+              release/JOJO-TV.apk \
+              release/jojo-tv-update.json \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi

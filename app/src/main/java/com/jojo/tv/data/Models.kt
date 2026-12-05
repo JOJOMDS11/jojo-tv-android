@@ -25,6 +25,11 @@ data class LibraryEvent(
     val bilibiliUrl: String = "",
     /** Momento em que a entrada foi aprovada/adicionada ao acervo, independente da data do show. */
     val addedAtMillis: Long = 0L,
+    /** Fontes reais cadastradas para este evento; o tipo do player é decidido internamente pelo app. */
+    val sources: List<LibraryVideoSource> = emptyList(),
+    val venue: String = "",
+    val location: String = "",
+    val officialUrl: String = "",
 )
 
 data class ScheduledLiveEvent(
@@ -39,9 +44,11 @@ data class ScheduledLiveEvent(
     val localStart: String = "",
     val brtStart: String = "",
     val venue: String = "",
+    val location: String = "",
     val officialUrl: String = "",
     val status: String = "",
     val posterUrl: String = "",
+    val description: String = "",
 )
 
 data class PpvProduct(
@@ -68,6 +75,19 @@ data class FightCardMatch(
     val title: String,
     val participants: String = "",
     val stipulation: String = "",
+    /** Só preenchido quando a luta tem uma fonte própria vinculada (não o vídeo do show inteiro). */
+    val sources: List<LibraryVideoSource> = emptyList(),
+    val id: String = "",
+)
+
+data class LibraryVideoSource(
+    val id: String,
+    val provider: String,
+    val label: String,
+    val url: String,
+    /** mp4/file/hls/dash usam Media3; iframe abre no WebView controlado da JOJO TV. */
+    val playbackType: String,
+    val allowedHosts: Set<String> = emptySet(),
 )
 
 /** True only when the server says this PPV is live or a complete start/end window contains now. */

@@ -262,6 +262,8 @@ fun PlayerScreen(
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                // Cookies de sessão apenas para os provedores HTTPS permitidos pela fonte.
+                                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                 webHolder[0] = this
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -292,7 +294,7 @@ fun PlayerScreen(
         }
         if (hintVisible) {
             androidx.tv.material3.Text(
-                if (overlaysVisible) "Aperte MENU, INFO ou AMARELO para limpar a tela" else "Tela limpa · aperte MENU, INFO ou AMARELO para mostrar e trocar de player",
+                if (overlaysVisible) "Aperte MENU, INFO ou AMARELO para limpar a tela" else "Tela limpa · aperte MENU, INFO ou AMARELO para mostrar os controles",
                 color = Color.White,
                 fontSize = 14.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)

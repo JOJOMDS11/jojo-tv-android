@@ -151,15 +151,38 @@ O APK aceita os seguintes campos adicionais em cada objeto de `products` de `/ap
   "event_time": "20:00",
   "fight_card": [
     {
+      "match_id": "match-id",
       "title": "Combate pelo campeonato",
       "participants": "Wrestler A vs Wrestler B",
-      "stipulation": "Luta pelo título"
+      "stipulation": "Luta pelo título",
+      "sources": [
+        {
+          "source_id": "match-source-1",
+          "type": "okru",
+          "videoId": "ID_REAL_DO_VIDEO",
+          "label": "OK.ru"
+        },
+        {
+          "source_id": "match-source-2",
+          "type": "bilibili",
+          "videoId": "ID_REAL_DO_VIDEO",
+          "label": "Bilibili"
+        }
+      ]
     }
   ]
 }
 ```
 
 `event_starts_at` também pode trazer data e hora ISO 8601. `fight_card` é opcional: quando não for enviado, o APK mostra a opção **VER CARD**, mas informa que os combates ainda não foram publicados. O backend atual descrito neste contrato não garante esses campos; para exibir a lista real de lutas, a API da loja precisa incluí-los a partir dos dados de card usados pela JOJO Library. O APK não inventa nem busca combates por aproximação.
+
+### Fontes por luta e seleção no Android TV
+
+O campo opcional `sources` pertence a cada luta, não ao player. Quando há mais de uma fonte válida, a TV mostra **ESCOLHER FONTE** e mantém o mesmo player interno JOJO TV. Não enviar uma escolha de aplicativo/player externo.
+
+A lista aceita somente provedores reconhecidos com HTTPS e hosts permitidos pelo app (incluindo OK.ru, Bilibili, YouTube, Dailymotion, VK Video, Youku e arquivos diretos do Internet Archive). Para links por ID, envie o tipo do provedor e o ID real nos campos `videoId` ou `video_id`; para links completos, use `url` ou `video_url`. O app não cria nem adivinha IDs e não exibe fontes que não passem pela validação do provedor.
+
+O mesmo formato `sources[]` pode ser enviado em cada evento de `updates.json` e em cada edição manual de `config/event_edits.json`.
 
 ## 3. Checkout a partir da TV
 
