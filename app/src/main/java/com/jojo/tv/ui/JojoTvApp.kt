@@ -2912,7 +2912,7 @@ private fun normalizeArtworkTitle(value: String): String =
     value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
 
 private fun schedulePosterFallback(event: ScheduledLiveEvent): String = when {
-    event.id.contains("final-battle-2026", true) || event.title.contains("Final Battle 2026", true) ->
+    event.id.contains("finalbattle", true) || (event.title.contains("Final Battle", true) && (event.date.startsWith("2026") || event.id.contains("2026", true))) ->
         "https://www.allelitewrestling.com/imgproxy/kAlrmXe-irlrKI01hLoQ1KR9DNkW2anlOhr42ndfUwM/rs%3Afit%3A3000%3A0%3A0/g%3Ace/q%3A90/aHR0cHM6Ly9zdG9yYWdlLmdvb2dsZWFwaXMuY29tL2FsbGVsaXRld3Jlc3RsaW5nLWNvbS1wcm9kLzIwMjYvMTAvMTkvODFiZGU5ODUtMzRhYi00NTJjLWIxOGMtNGFmNDNkYWJlNWNiLmpwZw.jpg"
     event.id.contains("worlds-end-2026", true) || event.title.contains("Worlds End 2026", true) ->
         AEW_WORLDS_END_ARTWORK
