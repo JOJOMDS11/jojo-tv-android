@@ -44,6 +44,7 @@ data class ScheduledLiveEvent(
     val localStart: String = "",
     val brtStart: String = "",
     val venue: String = "",
+    val location: String = "",
     val officialUrl: String = "",
     val status: String = "",
     val posterUrl: String = "",
