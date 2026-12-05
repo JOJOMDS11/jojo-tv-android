@@ -1497,6 +1497,7 @@ private fun NewsScreen(
 @Composable
 private fun CommunityScreen(
     events: List<LibraryEvent>,
+    loading: Boolean,
     searchQuery: String,
     onSearch: (String) -> Unit,
     onOpen: (LibraryEvent) -> Unit,
@@ -1546,6 +1547,9 @@ private fun CommunityScreen(
                     FocusAction(company, selected = selectedCompany == company, compact = true) { selectedCompany = company }
                 }
             }
+        }
+        if (loading) item {
+            StatusLine("Carregando os catálogos completos das companhias…")
         }
         item {
             SearchField(
