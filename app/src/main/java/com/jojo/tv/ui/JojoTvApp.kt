@@ -136,19 +136,17 @@ private data class PendingSourceSelection(
 )
 
 /** Catálogos antigos ainda podem trazer o arquivo principal ou o Bilibili em campos separados. */
-private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> {
-    if (sources.isNotEmpty()) return sources
-    return buildList {
-        if (publicPlaybackUrl.isNotBlank()) add(
-            LibraryVideoSource("archive-legacy", "archive", "Internet Archive", publicPlaybackUrl, publicPlaybackType)
+private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = buildList {
+    addAll(sources)
+    if (publicPlaybackUrl.isNotBlank() && none { it.url == publicPlaybackUrl }) add(
+        LibraryVideoSource("archive-legacy", "archive", "Internet Archive", publicPlaybackUrl, publicPlaybackType)
+    )
+    if (bilibiliUrl.isNotBlank() && none { it.url == bilibiliUrl }) add(
+        LibraryVideoSource(
+            "bilibili-legacy", "bilibili", "Bilibili", bilibiliUrl, "iframe",
+            setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"),
         )
-        if (bilibiliUrl.isNotBlank()) add(
-            LibraryVideoSource(
-                "bilibili-legacy", "bilibili", "Bilibili", bilibiliUrl, "iframe",
-                setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"),
-            )
-        )
-    }
+    )
 }
 
 private const val AEW_WORLDS_END_ARTWORK =
@@ -674,7 +672,7 @@ fun JojoTvApp() {
     // "Explorar" precisa do catálogo completo, não só da pequena prévia da home.
     val wantsExploreCatalog = destination == Destination.EXPLORE
     val wantsGlobalSearch = destination == Destination.LIBRARY && selectedCompany == "TODAS" && searchQuery.trim().length >= 2
-    LaunchedEffect(wantsExploreCatalog || wantsGlobalSearch) {
+    LaunchedEffect(wantsExploreCatalog, wantsGlobalSearch, fullCatalogDone) {
         if (!(wantsExploreCatalog || wantsGlobalSearch) || fullCatalogDone) return@LaunchedEffect
         fullCatalogLoading = true
         try {
