@@ -1503,8 +1503,16 @@ private fun NewsScreen(
     val upcoming = scheduleEvents
         .filter { event ->
             val start = event.startsAtMillis()
-            event.isTodayOrActive(nowMillis) || (start != null && start in recentWindow..futureWindow)
+            val hasPlayableCard = events.any { video ->
+                video.company.equals(event.company, true) &&
+                    video.date.take(10) == event.date.take(10) &&
+                    video.thumbnail.isNotBlank() && video.availableVideoSources().isNotEmpty() &&
+                    (normalizeArtworkTitle(video.title).contains(normalizeArtworkTitle(event.title)) ||
+                        normalizeArtworkTitle(event.title).contains(normalizeArtworkTitle(video.title)))
+            }
+            hasPlayableCard && (event.isTodayOrActive(nowMillis) || (start != null && start in recentWindow..futureWindow))
         }
+        .distinctBy { "${it.company}|${it.date.take(10)}|${normalizeArtworkTitle(it.title)}" }
         .sortedBy { it.startsAt.ifBlank { it.date } }
         .take(20)
     Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -2117,7 +2125,22 @@ private fun LiveScreen(
     onOpenWatch: () -> Unit,
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
 ) {
-    val todaysEvents = scheduleEvents.filter { it.isTodayOrActive(nowMillis) }
+    val todaysEvents = scheduleEvents
+        .filter { it.isTodayOrActive(nowMillis) }
+        .distinctBy { event ->
+            val title = normalizeArtworkTitle(event.title).removePrefix("aew").removePrefix("roh")
+            "${event.company}|${event.date.take(10)}|$title"
+        }
+        .filterNot { scheduled ->
+            entries.any { entry ->
+                val product = entry.product
+                val sameDay = product.eventDayKey() == scheduled.date.take(10)
+                val sameCompany = product.company.equals(scheduled.company, true)
+                val pTitle = normalizeArtworkTitle(product.title).removePrefix("aew").removePrefix("roh")
+                val sTitle = normalizeArtworkTitle(scheduled.title).removePrefix("aew").removePrefix("roh")
+                sameDay && sameCompany && (pTitle == sTitle || (pTitle.contains("collision") && sTitle.contains("collision")))
+            }
+        }
     val onAirCount = entries.count { it.onAir } + todaysEvents.count { it.isLiveAt(nowMillis) }
     val todayCount = (
         entries.map { "${it.product.company}|${it.product.eventDayKey()}|${normalizeArtworkTitle(it.product.title)}" } +
