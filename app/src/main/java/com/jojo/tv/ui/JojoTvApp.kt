@@ -183,6 +183,8 @@ fun JojoTvApp() {
         )
     }
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var continueWatchingEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var continueWatchingPosition by remember { mutableStateOf(0L) }
 
     fun enrichPurchasedProducts(access: List<PpvProduct>): List<PpvProduct> = access.map { item ->
         val catalogueItem = ppvProducts.firstOrNull { candidate ->
@@ -329,7 +331,8 @@ fun JojoTvApp() {
             busyMessage = "Este show ainda não tem vídeo compatível com a TV."
             return
         }
-        playbackGrant = PlaybackGrant(title = event.title, type = event.publicPlaybackType, url = event.publicPlaybackUrl)
+        val savedPosition = tvPreferences.getLong("resume_${event.id}", 0L).coerceAtLeast(0L)
+        playbackGrant = PlaybackGrant(title = event.title, type = event.publicPlaybackType, url = event.publicPlaybackUrl, eventId = event.id, startPositionMillis = savedPosition)
         selectedEvent = null
         busyMessage = ""
     }
@@ -529,6 +532,9 @@ fun JojoTvApp() {
         try {
             libraryEvents.clear()
             libraryEvents.addAll(repository.loadLibrary())
+            val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
+            continueWatchingEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.publicPlaybackUrl.isNotBlank() }
+            continueWatchingPosition = if (continueWatchingEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
         } catch (error: Exception) {
             contentError = "Não foi possível carregar o acervo agora. ${error.message.orEmpty()}"
         }
@@ -662,6 +668,19 @@ fun JojoTvApp() {
                     closeCurrentPlayback()
                     busyMessage = "A sessão deste PPV expirou por inatividade. Abra o evento novamente."
                 },
+                onProgress = { position, duration ->
+                    val eventId = activeGrant.eventId
+                    if (eventId.isNotBlank()) {
+                        if (duration > 0L && position >= duration - 45_000L) {
+                            tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").apply()
+                            if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
+                        } else if (position >= 10_000L) {
+                            tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
+                            continueWatchingEvent = libraryEvents.firstOrNull { it.id == eventId }
+                            continueWatchingPosition = position
+                        }
+                    }
+                },
             )
         } else if (bilibiliEvent != null) {
             val biliEvent = bilibiliEvent!!
@@ -695,6 +714,9 @@ fun JojoTvApp() {
                 )
                 Destination.HOME -> HomeScreen(
                     events = libraryEvents,
+                    continueWatchingEvent = continueWatchingEvent,
+                    continueWatchingPosition = continueWatchingPosition,
+                    onContinueWatching = { event -> playEvent(event) },
                     products = ppvProducts.map(::productWithCover),
                     favoriteCompanies = favoriteCompanies,
                     ownedProducts = ownedProducts.map(::productWithCover),
@@ -803,6 +825,11 @@ fun JojoTvApp() {
                 busyMessage = busyMessage,
                 onDismiss = { selectedEvent = null },
                 onViewCard = { selectedCardEvent = event },
+                hasPpvOffer = ppvProducts.any { candidate -> (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) || (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title)) },
+                onOpenPpv = {
+                    val match = ppvProducts.firstOrNull { candidate -> (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) || (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title)) }
+                    if (match != null) { selectedEvent = null; selectedProduct = productWithCover(match) }
+                },
                 onOpenBilibili = { bilibiliEvent = event; selectedEvent = null },
                 onPlay = { playEvent(event) },
             )
@@ -1002,6 +1029,9 @@ private fun TopBar(
 @Composable
 private fun HomeScreen(
     events: List<LibraryEvent>,
+    continueWatchingEvent: LibraryEvent?,
+    continueWatchingPosition: Long,
+    onContinueWatching: (LibraryEvent) -> Unit,
     products: List<PpvProduct>,
     favoriteCompanies: Set<String>,
     ownedProducts: List<PpvProduct>,
@@ -1022,6 +1052,21 @@ private fun HomeScreen(
     LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
         item { HeroBanner(featured, onPlay, onOpenEvent, onSurprise) }
         if (error.isNotBlank()) item { StatusLine(error) }
+        if (continueWatchingEvent != null && continueWatchingPosition > 0L) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader("CONTINUAR ASSISTINDO", "Retome de onde você parou", onShowLibrary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        EventCard(continueWatchingEvent, Modifier.width(270.dp)) { onContinueWatching(it) }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            androidx.tv.material3.Text(continueWatchingEvent.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                            androidx.tv.material3.Text("Parou em ${formatDuration(continueWatchingPosition / 1000.0)}", color = Muted, fontSize = 13.sp)
+                            FocusAction("CONTINUAR", primary = true, onClick = { onContinueWatching(continueWatchingEvent) })
+                        }
+                    }
+                }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionHeader("NOVIDADES", "Últimos shows com vídeo", onShowNews)
@@ -1914,7 +1959,7 @@ private fun PairingScreen(
 }
 
 @Composable
-private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, bilibiliUrl: String, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onOpenBilibili: () -> Unit, onPlay: () -> Unit) {
+private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, hasPpvOffer: Boolean, bilibiliUrl: String, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onOpenPpv: () -> Unit, onOpenBilibili: () -> Unit, onPlay: () -> Unit) {
     ModalScrim(onDismiss) {
         Row(Modifier.fillMaxWidth(0.82f).height(380.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(220.dp).fillMaxHeight(), event.company)
@@ -1931,6 +1976,7 @@ private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExte
                 if (busyMessage.isNotBlank()) StatusLine(busyMessage)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FocusAction("VER CARD", compact = true, onClick = onViewCard)
+                    if (hasPpvOffer) FocusAction("PPV / OFERTA", compact = true, accent = true, onClick = onOpenPpv)
                     // Com Bilibili e sem vídeo direto, o botão "não integrado" daria lugar a ABRIR NO BILIBILI.
                     if (hasPublicPlayback || bilibiliUrl.isBlank()) {
                         FocusAction(when { hasPublicPlayback -> "ASSISTIR NO ACERVO"; hasExternalSources -> "FORMATO/PLAYER NÃO INTEGRADO"; else -> "SEM VÍDEO DISPONÍVEL" }, compact = true, accent = true, onClick = onPlay)
@@ -2184,6 +2230,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit, placehol
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
+    var keyboardRequested by remember { mutableStateOf(false) }
     Row(
         modifier
             .clip(RoundedCornerShape(12.dp))
@@ -2200,6 +2247,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit, placehol
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
+                readOnly = !keyboardRequested,
                 textStyle = TextStyle(color = White, fontSize = 18.sp, fontWeight = FontWeight.Medium),
                 cursorBrush = SolidColor(Cyan),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -2209,12 +2257,17 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit, placehol
                 }),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (!it.isFocused) { keyboardRequested = false; keyboard?.hide() }
+                        else keyboard?.hide()
+                    }
                     .onPreviewKeyEvent { event ->
                         when {
                             // No controle remoto, OK abre o teclado na tela.
                             event.type == KeyEventType.KeyDown &&
                                 (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) -> {
+                                keyboardRequested = true
                                 keyboard?.show()
                                 true
                             }
