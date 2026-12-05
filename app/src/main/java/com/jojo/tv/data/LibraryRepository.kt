@@ -68,10 +68,34 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         return result
     }
 
-    /** Prévia rápida da home. Só entram eventos com vídeo que a TV consegue tocar. */
+    /** Limpa os caches locais para que a atualização manual leia os JSONs publicados novamente. */
+    fun invalidateCaches() {
+        companyCache.clear()
+        bilibiliCache = null
+    }
+
+    /** Prévia rápida da home. A ordem usa a data de aprovação no feed de novidades, não a data histórica do show. */
     suspend fun loadLibrary(): List<LibraryEvent> {
-        val root = api.get("${NetworkApi.LIBRARY_BASE}/assets/fast-home.json")
+        val refreshKey = System.currentTimeMillis()
+        val root = api.get("${NetworkApi.LIBRARY_BASE}/assets/fast-home.json?tv_refresh=$refreshKey")
         val companies = root.optJSONObject("companies") ?: return emptyList()
+        val addedAtById = mutableMapOf<String, Long>()
+        try {
+            val updateRows = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_refresh=$refreshKey").optJSONArray("events")
+            if (updateRows != null) for (index in 0 until updateRows.length()) {
+                val row = updateRows.optJSONObject(index) ?: continue
+                val id = row.optString("id")
+                if (id.isBlank()) continue
+                val timestamp = parsePpvTimestamp(firstNonBlank(row, "approvedAt", "addedAt", "updatedAt"))
+                    ?: row.optLong("discoveredAt", 0L)
+                if (timestamp > 0L) addedAtById[id] = timestamp
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // O preview continua disponível mesmo se o feed de aprovação estiver temporariamente fora.
+        }
+
         val results = mutableListOf<LibraryEvent>()
         val keys = companies.keys()
         while (keys.hasNext()) {
@@ -79,17 +103,53 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             val rows = companies.optJSONArray(company) ?: continue
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
-                toEvent(company, row, index, requirePublicVideo = true)?.let { results += it }
+                toEvent(company, row, index, requirePublicVideo = true)?.let { event ->
+                    results += event.copy(addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis)
+                }
             }
         }
-        return sortEvents(results)
+        return sortNewsEvents(results)
+    }
+
+    /** Agenda oficial separada da loja: não exige produto, preço ou configuração de venda. */
+    suspend fun loadLiveSchedule(): List<ScheduledLiveEvent> {
+        val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json?tv_refresh=${System.currentTimeMillis()}")
+        val rows = root.optJSONArray("events") ?: return emptyList()
+        return buildList {
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                if (row.optBoolean("provisional", false)) continue
+                val id = row.optString("id").trim()
+                val title = row.optString("title").ifBlank { row.optString("show") }.trim()
+                if (id.isBlank() || title.isBlank()) continue
+                val status = row.optString("status").trim()
+                if (status.equals("cancelled", true) || status.equals("canceled", true)) continue
+                add(
+                    ScheduledLiveEvent(
+                        id = id,
+                        company = row.optString("company").uppercase(),
+                        title = title,
+                        show = row.optString("show"),
+                        date = row.optString("date"),
+                        startsAt = eventStartsAt(row),
+                        endsAt = eventEndsAt(row),
+                        timezone = row.optString("timezone"),
+                        localStart = row.optString("local_start"),
+                        brtStart = row.optString("brt_start"),
+                        venue = row.optString("venue"),
+                        officialUrl = httpsOnly(row.optString("official_url")),
+                        status = status,
+                    )
+                )
+            }
+        }.sortedWith(compareBy<ScheduledLiveEvent> { it.startsAt.ifBlank { it.date } }.thenBy { it.title })
     }
 
     /** Catálogo completo de uma empresa (ex.: "WWE"), lido em streaming e guardado em memória. */
     suspend fun loadCompany(code: String): List<LibraryEvent> {
         val key = code.lowercase()
         companyCache[key]?.let { return it }
-        val events = api.streamJson("${NetworkApi.LIBRARY_BASE}/$key.json") { reader ->
+        val events = api.streamJson("${NetworkApi.LIBRARY_BASE}/$key.json?tv_refresh=${System.currentTimeMillis()}") { reader ->
             val results = mutableListOf<LibraryEvent>()
             reader.beginObject()
             while (reader.hasNext()) {
@@ -126,6 +186,15 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     private fun sortEvents(list: List<LibraryEvent>): List<LibraryEvent> =
         list.sortedWith(compareByDescending<LibraryEvent> { it.date }.thenBy { it.title })
 
+    private fun sortNewsEvents(list: List<LibraryEvent>): List<LibraryEvent> =
+        list.sortedWith(
+            compareByDescending<LibraryEvent> {
+                it.addedAtMillis.takeIf { timestamp -> timestamp > 0L }
+                    ?: parsePpvTimestamp("${it.date.take(10)}T00:00:00")
+                    ?: 0L
+            }.thenByDescending { it.date }.thenBy { it.title }
+        )
+
     /** Converte uma linha do catálogo; a tela inicial pode exigir um vídeo direto, a tela da empresa não. */
     private fun toEvent(company: String, row: JSONObject, index: Int, requirePublicVideo: Boolean): LibraryEvent? {
         val title = row.optString("title").ifBlank { row.optString("show") }
@@ -150,6 +219,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             isPpv = show.trim().lowercase() in PPV_SHOWS,
             brand = brand.trim(),
             fightCard = parseFightCard(row),
+            addedAtMillis = parsePpvTimestamp(firstNonBlank(row, "approvedAt", "addedAt", "updatedAt"))
+                ?: row.optLong("discoveredAt", 0L),
         )
     }
 
