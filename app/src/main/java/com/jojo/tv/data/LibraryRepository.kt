@@ -161,7 +161,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                             var index = 0
                             while (reader.hasNext()) {
                                 val row = readAny(reader) as? JSONObject
-                                if (row != null) toEvent(key, row, index, requirePublicVideo = false)?.let { results += it }
+                                if (row != null) toEvent(key, row, index, requirePublicVideo = true)?.let { results += it }
                                 index++
                             }
                             reader.endArray()
@@ -177,7 +177,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val knownIds = events.map { it.id }.toSet()
         val merged = events.map { event ->
             bilibili.byId[event.id]?.let { event.copy(bilibiliUrl = it, hasExternalSources = true) } ?: event
-        } + bilibili.extras.filter { it.company.equals(key, ignoreCase = true) && it.id !in knownIds }
+        } + bilibili.extras.filter { it.company.equals(key, ignoreCase = true) && it.id !in knownIds && it.publicPlaybackUrl.isNotBlank() }
         val sorted = sortEvents(merged)
         companyCache[key] = sorted
         return sorted
