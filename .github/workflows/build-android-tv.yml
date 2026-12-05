@@ -81,8 +81,8 @@ jobs:
         run: |
           # Keep the release code above the pre-release 0.2.0 (code 2) and
           # above every earlier run of this workflow, whose code was run_number.
-          RELEASE_CODE=$((2000 + ${{ github.run_number }}))
-          RELEASE_NAME="0.2.${{ github.run_number }}"
+          RELEASE_CODE=2042
+          RELEASE_NAME="0.2.42"
           gradle assembleRelease \
             -PappVersionCode="$RELEASE_CODE" \
             -PappVersionName="$RELEASE_NAME"
@@ -120,11 +120,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="jojo-tv-${{ github.run_number }}"
+          TAG="jojo-tv-42"
 
           gh release create "$TAG" \
             release/JOJO-TV.apk \
             release/jojo-tv-update.json \
-            --title "JOJO TV 0.2.${{ github.run_number }}" \
+            --title "JOJO TV 0.2.42" \
             --notes "Versão automática do JOJO TV. O aplicativo verifica esta release ao iniciar." \
             --latest
