@@ -23,6 +23,24 @@ data class LibraryEvent(
     val fightCard: List<FightCardMatch> = emptyList(),
     /** Página do vídeo no Bilibili (bilibili.tv), quando o catálogo tem uma fonte desse tipo. */
     val bilibiliUrl: String = "",
+    /** Momento em que a entrada foi aprovada/adicionada ao acervo, independente da data do show. */
+    val addedAtMillis: Long = 0L,
+)
+
+data class ScheduledLiveEvent(
+    val id: String,
+    val company: String,
+    val title: String,
+    val show: String,
+    val date: String,
+    val startsAt: String,
+    val endsAt: String = "",
+    val timezone: String = "",
+    val localStart: String = "",
+    val brtStart: String = "",
+    val venue: String = "",
+    val officialUrl: String = "",
+    val status: String = "",
 )
 
 data class PpvProduct(
@@ -86,7 +104,7 @@ fun PpvProduct.isOnAirOrToday(nowMillis: Long): Boolean {
     return day == localDayKey(nowMillis) || (watchEnabled && day == localDayKey(nowMillis - 24L * 3600L * 1000L))
 }
 
-private fun parsePpvTimestamp(raw: String): Long? {
+internal fun parsePpvTimestamp(raw: String): Long? {
     val source = raw.trim()
     if (source.isBlank() || source.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return null
 
@@ -115,6 +133,29 @@ private fun parsePpvTimestamp(raw: String): Long? {
         if (parsed != null) return parsed
     }
     return null
+}
+
+fun ScheduledLiveEvent.startsAtMillis(): Long? = parsePpvTimestamp(startsAt)
+
+fun ScheduledLiveEvent.isLiveAt(nowMillis: Long): Boolean {
+    val start = startsAtMillis() ?: return false
+    val end = parsePpvTimestamp(endsAt) ?: (start + 4L * 60L * 60L * 1000L)
+    return nowMillis in start..end
+}
+
+/** Mantém no AO VIVO os eventos de hoje, mesmo que não exista produto/checkout na loja. */
+fun ScheduledLiveEvent.isTodayOrActive(nowMillis: Long): Boolean {
+    val start = startsAtMillis()
+    if (start != null) {
+        val end = parsePpvTimestamp(endsAt) ?: (start + 4L * 60L * 60L * 1000L)
+        return localDayKey(start) == localDayKey(nowMillis) && nowMillis <= end
+    }
+    return date.take(10) == localDayKey(nowMillis)
+}
+
+fun ScheduledLiveEvent.displayStartTime(): String {
+    val start = startsAtMillis() ?: return brtStart.ifBlank { localStart }
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(start))
 }
 
 data class PairingStart(
