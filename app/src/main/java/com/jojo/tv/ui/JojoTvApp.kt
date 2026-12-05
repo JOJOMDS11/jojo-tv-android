@@ -273,10 +273,31 @@ fun JojoTvApp() {
             busyMessage = "Este evento ainda não tem uma fonte de vídeo cadastrada."
             return
         }
+        selectedEvent = null
+        selectedScheduleEvent = null
+        selectedCardEvent = null
         selectedSourceSelection = PendingSourceSelection(
             event = event,
             title = event.title,
             subtitle = "${event.company} · ${event.date}",
+            sources = sources,
+        )
+    }
+
+    fun requestFightSources(event: LibraryEvent, match: FightCardMatch) {
+        val solo = match.sources.isNotEmpty()
+        val sources = if (solo) match.sources else event.availableVideoSources()
+        if (sources.isEmpty()) {
+            busyMessage = "Esta luta não tem uma fonte própria nem um vídeo do show vinculado."
+            return
+        }
+        selectedEvent = null
+        selectedCardEvent = null
+        selectedScheduleEvent = null
+        selectedSourceSelection = PendingSourceSelection(
+            event = event,
+            title = if (solo) match.title else "${match.title} · show completo",
+            subtitle = "${event.company} · ${event.title} · ${event.date}",
             sources = sources,
         )
     }
@@ -447,7 +468,20 @@ fun JojoTvApp() {
     }
 
     fun playEvent(event: LibraryEvent, source: LibraryVideoSource? = null, playbackTitle: String = event.title) {
-        val chosen = source ?: event.availableVideoSources().firstOrNull()
+        val sources = event.availableVideoSources()
+        if (source == null && sources.size > 1) {
+            selectedEvent = null
+            selectedScheduleEvent = null
+            selectedCardEvent = null
+            selectedSourceSelection = PendingSourceSelection(
+                event = event,
+                title = playbackTitle,
+                subtitle = "${event.company} · ${event.date}",
+                sources = sources,
+            )
+            return
+        }
+        val chosen = source ?: sources.firstOrNull()
         if (chosen == null) {
             busyMessage = "Este show ainda não tem uma fonte de vídeo cadastrada."
             return
@@ -924,6 +958,7 @@ fun JojoTvApp() {
                     onRefresh = ::refreshPublicContent,
                     onOpen = { selectedEvent = it },
                     onOpenSchedule = { selectedScheduleEvent = it },
+                    onPlayFight = ::requestFightSources,
                     onSurprise = { surprise(libraryEvents.toList()) },
                 )
                 Destination.LIBRARY -> LibraryScreen(
@@ -982,19 +1017,7 @@ fun JojoTvApp() {
                         loading = publicRefreshing || libraryEvents.isEmpty(),
                         searchQuery = communitySearchQuery,
                         onSearch = { communitySearchQuery = it },
-                        onPlayFight = { event, match ->
-                            // Luta com fonte própria usa as fontes dela; senão abre o show completo.
-                            val solo = match.sources.isNotEmpty()
-                            val sources = if (solo) match.sources else event.availableVideoSources()
-                            if (sources.isNotEmpty()) {
-                                selectedSourceSelection = PendingSourceSelection(
-                                    event = event,
-                                    title = if (solo) match.title else "${match.title} · show completo",
-                                    subtitle = "${event.company} · ${event.title} · ${event.date}",
-                                    sources = sources,
-                                )
-                            }
-                        },
+                        onPlayFight = ::requestFightSources,
                         refreshing = publicRefreshing,
                         onRefresh = ::refreshPublicContent,
                     )
@@ -1456,22 +1479,34 @@ private fun NewsScreen(
     onRefresh: () -> Unit,
     onOpen: (LibraryEvent) -> Unit,
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
+    onPlayFight: (LibraryEvent, FightCardMatch) -> Unit,
     onSurprise: () -> Unit,
 ) {
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
-    val latest = events.asSequence()
-        .filter(::isDisplayableEventTitle)
-        .filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
-        .filter { if (contentType == 1) it.fightCard.isNotEmpty() else true }
-        .filter { event ->
-            val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
-                runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
-            } ?: 0L
-            added >= recentCutoff
-        }
-        .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
-        .take(24).toList()
+    val recentEvents = remember(events, recentCutoff) {
+        events.asSequence()
+            .filter(::isDisplayableEventTitle)
+            .filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+            .filter { event ->
+                val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
+                    runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
+                } ?: 0L
+                added >= recentCutoff
+            }
+            .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
+            .toList()
+    }
+    val fightIndex by produceState(ExploreIndex(), recentEvents) {
+        value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList()) { it } }
+    }
+    val latest = recentEvents.take(24)
+    val latestFights = remember(fightIndex) {
+        fightIndex.fights
+            .filter { it.event.thumbnail.isNotBlank() && it.event.availableVideoSources().isNotEmpty() }
+            .sortedWith(compareByDescending<FightRef> { it.event.addedAtMillis }.thenByDescending { it.event.date })
+            .take(40)
+    }
     val recentWindow = nowMillis - 7L * 24L * 60L * 60L * 1000L
     val futureWindow = nowMillis + 30L * 24L * 60L * 60L * 1000L
     val upcoming = scheduleEvents
@@ -1504,13 +1539,24 @@ private fun NewsScreen(
         }
         if (refreshMessage.isNotBlank()) StatusLine(refreshMessage)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
-            if (latest.isEmpty()) {
-                item { EmptyRail(if (refreshing) "Carregando as novidades…" else "Nenhum conteúdo com imagem e vídeo para este filtro.") }
+            if (contentType == 0) {
+                if (latest.isEmpty()) {
+                    item { EmptyRail(if (refreshing) "Carregando os shows completos…" else "Nenhum show com imagem e vídeo encontrado.") }
+                } else {
+                    items(latest.chunked(4)) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
+                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
             } else {
-                items(latest.chunked(4)) { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                if (latestFights.isEmpty()) {
+                    item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta com vídeo de show encontrado neste período.") }
+                } else {
+                    item { androidx.tv.material3.Text("${latestFights.size} lutas individuais vinculadas a shows com vídeo", color = Muted, fontSize = 13.sp) }
+                    items(latestFights, key = { "news-fight-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { ref ->
+                        NewsFightRow(ref) { onPlayFight(ref.event, ref.match) }
                     }
                 }
             }
@@ -1681,8 +1727,8 @@ private fun CommunityScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                FocusAction("SHOWS COMPLETOS", selected = area == 0, compact = true) { area = 0 }
-                FocusAction("LUTAS INDIVIDUAIS", selected = area == 1, compact = true) { area = 1 }
+                FocusAction("LUTAS COMPLETAS INDIVIDUAIS", selected = area == 0, compact = true) { area = 0 }
+                FocusAction("PESQUISAR LUTADORES", selected = area == 1, compact = true) { area = 1 }
             }
         }
         if (loading && index.fights.isEmpty()) {
@@ -2736,7 +2782,7 @@ private fun EventDetail(
                         )
                     }
                     if (hasPpvOffer) FocusAction("PPV / OFERTA", compact = true, accent = true, onClick = onOpenPpv)
-                    if (sources.isNotEmpty()) FocusAction("ESCOLHER FONTE", compact = true, accent = true, onClick = onChooseSource)
+                    if (sources.isNotEmpty()) FocusAction("ESCOLHER FONTE (${sources.size})", compact = true, accent = true, onClick = onChooseSource)
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
