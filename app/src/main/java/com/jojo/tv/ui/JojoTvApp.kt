@@ -90,8 +90,12 @@ import com.jojo.tv.data.PairingRepository
 import com.jojo.tv.data.PairingStart
 import com.jojo.tv.data.PlaybackGrant
 import com.jojo.tv.data.PpvProduct
+import com.jojo.tv.data.ScheduledLiveEvent
 import com.jojo.tv.data.TokenVault
+import com.jojo.tv.data.displayStartTime
 import com.jojo.tv.data.isLiveAt
+import com.jojo.tv.data.isTodayOrActive
+import com.jojo.tv.data.startsAtMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -134,8 +138,10 @@ fun JojoTvApp() {
     var deviceToken by remember { mutableStateOf(vault.read()) }
     var destination by remember { mutableStateOf(if (deviceToken.isNullOrBlank()) Destination.PAIR else Destination.HOME) }
     val libraryEvents = remember { mutableStateListOf<LibraryEvent>() }
+    val liveScheduleEvents = remember { mutableStateListOf<ScheduledLiveEvent>() }
     val ppvProducts = remember { mutableStateListOf<PpvProduct>() }
     val ownedProducts = remember { mutableStateListOf<PpvProduct>() }
+    var publicRefreshing by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf<PairingStart?>(null) }
     var pairingError by remember { mutableStateOf("") }
     var pairingLoading by remember { mutableStateOf(false) }
@@ -217,8 +223,7 @@ fun JojoTvApp() {
     }
 
 
-    val livePpvCount = ownedProducts.count { it.watchEnabled && it.isLiveAt(nowMillis) }
-    // AO VIVO lista o PPV do momento mesmo sem compra: comprado => assistir; não comprado => comprar (ou "já comprei").
+    // Ofertas e compras continuam separadas da agenda pública; um show não precisa estar à venda para aparecer.
     val liveEntries: List<LiveEntry> = (
         ownedProducts.map { productWithCover(it) to true } + ppvProducts.map { productWithCover(it) to false }
         )
@@ -230,7 +235,8 @@ fun JojoTvApp() {
         }
         .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis) || product.watchEnabled) }
         .sortedByDescending { it.onAir }
-    val liveCount = liveEntries.count { it.onAir }
+    val todaySchedule = liveScheduleEvents.filter { it.isTodayOrActive(nowMillis) }
+    val livePpvCount = liveEntries.count { it.onAir } + todaySchedule.count { it.isLiveAt(nowMillis) }
 
     fun refreshMyAccess() {
         val token = deviceToken ?: return
@@ -243,6 +249,67 @@ fun JojoTvApp() {
                 accountMessage = "Acessos atualizados. ${mine.size} PPV(s) confirmado(s)."
             } catch (error: Exception) {
                 accountMessage = error.message ?: "Não foi possível atualizar os acessos."
+            }
+        }
+    }
+
+    fun refreshPublicContent() {
+        if (publicRefreshing) return
+        scope.launch {
+            publicRefreshing = true
+            val problems = mutableListOf<String>()
+            try {
+                repository.invalidateCaches()
+
+                try {
+                    val freshLibrary = repository.loadLibrary()
+                    libraryEvents.clear()
+                    libraryEvents.addAll(freshLibrary)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    problems += "novidades: ${error.message ?: "falha ao carregar"}"
+                }
+
+                try {
+                    val freshSchedule = repository.loadLiveSchedule()
+                    liveScheduleEvents.clear()
+                    liveScheduleEvents.addAll(freshSchedule)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    problems += "agenda: ${error.message ?: "falha ao carregar"}"
+                }
+
+                try {
+                    val freshProducts = repository.loadPpvCatalog()
+                    ppvProducts.clear()
+                    ppvProducts.addAll(freshProducts)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    problems += "loja: ${error.message ?: "falha ao carregar"}"
+                }
+
+                val token = deviceToken
+                if (!token.isNullOrBlank()) {
+                    try {
+                        val mine = enrichPurchasedProducts(repository.loadMyAccess(token))
+                        ownedProducts.clear()
+                        ownedProducts.addAll(mine)
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        problems += "compras: ${error.message ?: "falha ao carregar"}"
+                    }
+                }
+
+                companyEvents = emptyList()
+                fullCatalog = emptyList()
+                fullCatalogDone = false
+                contentError = if (problems.isEmpty()) {
+                    "Acervo e programação atualizados. ${libraryEvents.size} novidades com vídeo · ${liveScheduleEvents.size} eventos na agenda."
+                } else {
+                    "Atualização parcial: ${problems.joinToString("; ")}"
+                }
+            } finally {
+                publicRefreshing = false
             }
         }
     }
@@ -471,7 +538,20 @@ fun JojoTvApp() {
         } catch (error: Exception) {
             if (contentError.isBlank()) contentError = "A loja PPV não respondeu: ${error.message.orEmpty()}"
         }
+        try {
+            liveScheduleEvents.clear()
+            liveScheduleEvents.addAll(repository.loadLiveSchedule())
+        } catch (error: Exception) {
+            if (contentError.isBlank()) contentError = "A agenda de eventos não respondeu: ${error.message.orEmpty()}"
+        }
         if (deviceToken.isNullOrBlank()) startPairing()
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5 * 60 * 1000L)
+            refreshPublicContent()
+        }
     }
 
     LaunchedEffect(pairing, deviceToken) {
@@ -635,6 +715,11 @@ fun JojoTvApp() {
                 )
                 Destination.NEWS -> NewsScreen(
                     events = libraryEvents,
+                    scheduleEvents = liveScheduleEvents.toList(),
+                    nowMillis = nowMillis,
+                    refreshing = publicRefreshing,
+                    refreshMessage = contentError,
+                    onRefresh = ::refreshPublicContent,
                     onOpen = { selectedEvent = it },
                     onSurprise = { surprise(libraryEvents.toList()) },
                 )
@@ -666,12 +751,15 @@ fun JojoTvApp() {
                 )
                 Destination.LIVE -> LiveScreen(
                     entries = liveEntries,
+                    scheduleEvents = liveScheduleEvents.toList(),
+                    nowMillis = nowMillis,
+                    refreshing = publicRefreshing,
                     connected = !deviceToken.isNullOrBlank(),
                     busyMessage = busyMessage,
                     onPlay = ::playOwnedProduct,
                     onBuy = { selectedProduct = productWithCover(it) },
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
-                    onRefresh = ::refreshMyAccess,
+                    onRefresh = ::refreshPublicContent,
                     onOpenWatch = { destination = Destination.WATCH },
                 )
                 Destination.WATCH -> WatchScreen(
@@ -1033,22 +1121,52 @@ private fun Tag(text: String, color: Color) {
 }
 
 @Composable
-private fun NewsScreen(events: List<LibraryEvent>, onOpen: (LibraryEvent) -> Unit, onSurprise: () -> Unit) {
+private fun NewsScreen(
+    events: List<LibraryEvent>,
+    scheduleEvents: List<ScheduledLiveEvent>,
+    nowMillis: Long,
+    refreshing: Boolean,
+    refreshMessage: String,
+    onRefresh: () -> Unit,
+    onOpen: (LibraryEvent) -> Unit,
+    onSurprise: () -> Unit,
+) {
     val latest = events.take(24)
+    val upcoming = scheduleEvents
+        .filter { it.isTodayOrActive(nowMillis) || (it.startsAtMillis()?.let { start -> start > nowMillis } == true) }
+        .take(12)
     Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 androidx.tv.material3.Text("NOVIDADES", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text("Os últimos shows adicionados ao acervo, sempre com vídeo.", color = Muted, fontSize = 15.sp)
+                androidx.tv.material3.Text("Adições recentes ao acervo, ordenadas pela aprovação — e agenda oficial sem depender da loja.", color = Muted, fontSize = 15.sp)
             }
-            FocusAction("SURPREENDA-ME", primary = true, onClick = onSurprise)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusAction(if (refreshing) "ATUALIZANDO…" else "ATUALIZAR ACERVO", compact = true, onClick = onRefresh)
+                FocusAction("SURPREENDA-ME", primary = true, onClick = onSurprise)
+            }
         }
-        if (latest.isEmpty()) EmptyRail("Carregando as novidades…")
-        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
-            items(latest.chunked(4)) { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+        if (refreshMessage.isNotBlank()) StatusLine(refreshMessage)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
+            if (latest.isEmpty()) {
+                item { EmptyRail("Carregando as novidades…") }
+            } else {
+                items(latest.chunked(4)) { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            if (upcoming.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        androidx.tv.material3.Text("EVENTOS ADICIONADOS À AGENDA", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text("Podem aparecer aqui mesmo sem oferta de venda ou vídeo no acervo.", color = Muted, fontSize = 13.sp)
+                    }
+                }
+                items(upcoming, key = { "news-schedule-${it.id}" }) { event ->
+                    ScheduleEventCard(event, nowMillis)
                 }
             }
         }
@@ -1313,6 +1431,9 @@ private fun WatchScreen(
 @Composable
 private fun LiveScreen(
     entries: List<LiveEntry>,
+    scheduleEvents: List<ScheduledLiveEvent>,
+    nowMillis: Long,
+    refreshing: Boolean,
     connected: Boolean,
     busyMessage: String,
     onPlay: (PpvProduct) -> Unit,
@@ -1321,7 +1442,9 @@ private fun LiveScreen(
     onRefresh: () -> Unit,
     onOpenWatch: () -> Unit,
 ) {
-    val onAirCount = entries.count { it.onAir }
+    val todaysEvents = scheduleEvents.filter { it.isTodayOrActive(nowMillis) }
+    val onAirCount = entries.count { it.onAir } + todaysEvents.count { it.isLiveAt(nowMillis) }
+    val hasAnything = entries.isNotEmpty() || todaysEvents.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -1330,21 +1453,32 @@ private fun LiveScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("AO VIVO AGORA", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("AO VIVO / HOJE", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
                     androidx.tv.material3.Text(
                         when {
                             onAirCount > 0 -> "$onAirCount transmissão(ões) no ar agora"
-                            entries.isNotEmpty() -> "PPV de hoje · a transmissão abre no horário do evento"
-                            else -> "Nenhuma transmissão acontecendo no momento"
+                            hasAnything -> "Eventos de hoje aparecem aqui mesmo sem oferta na JOJOVendas."
+                            else -> "Nenhum evento programado para hoje."
                         },
                         color = if (onAirCount > 0) Color(0xFFFF7A93) else Muted, fontSize = 15.sp,
                     )
                 }
-                if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
+                FocusAction(if (refreshing) "ATUALIZANDO…" else "ATUALIZAR", compact = true, onClick = onRefresh)
             }
         }
         if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
+        if (todaysEvents.isNotEmpty()) {
+            item {
+                androidx.tv.material3.Text("AGENDA OFICIAL DE HOJE", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            }
+            items(todaysEvents, key = { "live-schedule-${it.id}" }) { event ->
+                ScheduleEventCard(event, nowMillis)
+            }
+        }
         if (entries.isNotEmpty()) {
+            item {
+                androidx.tv.material3.Text("PPVs DA LOJA", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            }
             itemsIndexed(entries, key = { _, entry -> "live-${entry.product.id}-${entry.product.eventId}" }) { index, entry ->
                 LiveBanner(entry, index + 1, entries.size, onPlay, onBuy)
             }
@@ -1356,19 +1490,56 @@ private fun LiveScreen(
                     }
                 }
             }
-        } else {
+        }
+        if (!hasAnything) {
             item {
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         androidx.tv.material3.Text("◉", color = Cyan, fontSize = 30.sp, fontWeight = FontWeight.Black)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            androidx.tv.material3.Text("NENHUM PPV AO VIVO AGORA", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            androidx.tv.material3.Text("Quando um evento começar, esta aba fica colorida e mostra o número de transmissões.", color = Muted, fontSize = 13.sp)
+                            androidx.tv.material3.Text("NENHUM EVENTO NA AGENDA DE HOJE", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            androidx.tv.material3.Text("A programação oficial aparece aqui sem depender de PPV à venda.", color = Muted, fontSize = 13.sp)
                         }
                         FocusAction("MINHAS COMPRAS", compact = true, onClick = onOpenWatch)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleEventCard(event: ScheduledLiveEvent, nowMillis: Long) {
+    val onAir = event.isLiveAt(nowMillis)
+    val accent = if (onAir) Color(0xFFFF365D) else Gold
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF32203A), Color(0xFF1B1730), Panel)))
+            .border(2.dp, accent, RoundedCornerShape(18.dp))
+            .padding(horizontal = 22.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(6.dp)).background(accent).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                    androidx.tv.material3.Text(
+                        if (onAir) "● AO VIVO" else "HOJE · ${event.displayStartTime()}",
+                        color = if (onAir) White else Ink, fontSize = 12.sp, fontWeight = FontWeight.Black,
+                    )
+                }
+                androidx.tv.material3.Text(
+                    "${event.company} · ${event.show}".trim(' ', '·'),
+                    color = Color(0xFFFFD9A0), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+            androidx.tv.material3.Text(event.title, color = White, fontSize = 23.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val details = listOf(event.venue, event.status.replace('_', ' ')).filter { it.isNotBlank() }.joinToString(" · ")
+            if (details.isNotBlank()) androidx.tv.material3.Text(details, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            androidx.tv.material3.Text(
+                "Na agenda oficial — não precisa estar à venda para aparecer aqui. A reprodução só surge quando houver uma fonte autorizada.",
+                color = Color(0xFFE8DFF2), fontSize = 12.sp, maxLines = 2,
+            )
         }
     }
 }
