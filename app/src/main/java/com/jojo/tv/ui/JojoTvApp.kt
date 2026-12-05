@@ -2516,7 +2516,7 @@ private fun LiveScreen(
                     if (programmingEvents.isEmpty()) {
                         "Nenhum evento futuro foi encontrado na programação oficial."
                     } else {
-                        "Nenhum evento futuro de " + selectedScheduleCompany + ".",
+                        "Nenhum evento futuro de " + selectedScheduleCompany + "."
                     }
                 )
             }
