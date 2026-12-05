@@ -1085,9 +1085,12 @@ fun JojoTvApp() {
         selectedScheduleEvent?.let { scheduled ->
             val allLibraryEvents = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
                 .distinctBy { "${it.company}|${it.id}" }
-            val playableEvent = allLibraryEvents.firstOrNull {
-                scheduleMatchesEvent(scheduled, it) && it.availableVideoSources().isNotEmpty()
-            }?.let(::eventWithPpvCard)
+            val playableEvent = allLibraryEvents.asSequence()
+                .filter { scheduleMatchesEvent(scheduled, it) }
+                .map(::eventWithPpvCard)
+                .firstOrNull { event ->
+                    event.availableVideoSources().isNotEmpty() || event.fightCard.isNotEmpty()
+                }
             val ownedForSchedule = ownedProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) && it.watchEnabled }
             val offerForSchedule = ppvProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) }
             ScheduleEventDetail(
@@ -1717,7 +1720,9 @@ private fun ScheduleEventDetail(
                     StatusLine("Este evento está na programação, mas ainda não tem uma fonte de vídeo pública vinculada.")
                 }
                 if (playableEvent != null) {
-                    FocusAction("ESCOLHER FONTE", primary = true, onClick = { onChooseSource(playableEvent) })
+                    if (playableEvent.availableVideoSources().isNotEmpty()) {
+                        FocusAction("ESCOLHER FONTE", primary = true, onClick = { onChooseSource(playableEvent) })
+                    }
                     if (playableEvent.fightCard.isNotEmpty()) {
                         FocusAction("VER LUTAS INDIVIDUAIS VINCULADAS", accent = true, onClick = { onViewFights(playableEvent) })
                     }
