@@ -334,6 +334,23 @@ fun JojoTvApp() {
 
     // A large part of the PPV feed has poster_url empty. Reuse the matching
     // public-library event thumbnail so those offers still have real artwork.
+    fun eventWithPpvCard(event: LibraryEvent): LibraryEvent {
+        if (event.fightCard.isNotEmpty()) return event
+        val matchingProduct = (ownedProducts.toList() + ppvProducts.toList()).firstOrNull { product ->
+            if (!product.company.equals(event.company, true)) return@firstOrNull false
+            if (product.eventId.isNotBlank() && product.eventId.equals(event.id, true)) return@firstOrNull true
+            val eventTitle = normalizeArtworkTitle(event.title)
+            val productTitle = normalizeArtworkTitle(product.title)
+            val titleMatches = eventTitle == productTitle ||
+                (eventTitle.length >= 6 && productTitle.length >= 6 &&
+                    (eventTitle.contains(productTitle) || productTitle.contains(eventTitle)))
+            val productDate = product.eventDate.take(10)
+            titleMatches && (productDate.isBlank() || productDate == event.date.take(10))
+        }
+        val card = matchingProduct?.fightCard.orEmpty()
+        return if (card.isEmpty()) event else event.copy(fightCard = card)
+    }
+
     fun productWithCover(product: PpvProduct): PpvProduct {
         if (product.posterUrl.isNotBlank()) return product
         val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
@@ -994,11 +1011,12 @@ fun JojoTvApp() {
                 )
                 Destination.EXPLORE -> CommunityScreen(
                     events = (libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents)
-                        .distinctBy { "${it.company}|${it.id}" },
+                        .distinctBy { "${it.company}|${it.id}" }
+                        .map(::eventWithPpvCard),
                     loading = fullCatalogLoading,
                     searchQuery = communitySearchQuery,
                     onSearch = { communitySearchQuery = it },
-                    onOpen = { selectedEvent = it },
+                    onOpen = { selectedEvent = eventWithPpvCard(it) },
                     onPlayFight = { event, match ->
                         selectedSourceSelection = PendingSourceSelection(
                             event = event,
@@ -1069,7 +1087,7 @@ fun JojoTvApp() {
                 .distinctBy { "${it.company}|${it.id}" }
             val playableEvent = allLibraryEvents.firstOrNull {
                 scheduleMatchesEvent(scheduled, it) && it.availableVideoSources().isNotEmpty()
-            }
+            }?.let(::eventWithPpvCard)
             val ownedForSchedule = ownedProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) && it.watchEnabled }
             val offerForSchedule = ppvProducts.firstOrNull { scheduleMatchesProduct(scheduled, it) }
             ScheduleEventDetail(
