@@ -9,6 +9,8 @@ on:
       - 'settings.gradle.kts'
       - 'gradle/**'
       - '.github/workflows/verify-android-tv.yml'
+      - '.github/workflows/build-android-tv.yml'
+      - '.github/workflows/build-android-tv.yml'
   push:
     branches:
       - 'fix/**'
