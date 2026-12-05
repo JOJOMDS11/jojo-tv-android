@@ -1222,7 +1222,7 @@ fun JojoTvApp() {
                 fightCard = matches,
                 emptyMessage = "O catálogo da JOJO Library ainda não trouxe o card deste show.",
                 showSourcesAvailable = event.availableVideoSources().isNotEmpty(),
-                onChooseSources = ::requestFightSources.bind(event),
+                onChooseSources = { match -> requestFightSources(event, match) },
                 onDismiss = { selectedCardEvent = null },
             )
         }
