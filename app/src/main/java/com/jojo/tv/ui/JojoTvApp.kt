@@ -1696,7 +1696,7 @@ private fun CommunityScreen(
         if (loading) {
             item {
                 Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    androidx.compose.material3.CircularProgressIndicator()
+                    androidx.tv.material3.CircularProgressIndicator()
                     androidx.tv.material3.Text("Preparando o acervo…", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
