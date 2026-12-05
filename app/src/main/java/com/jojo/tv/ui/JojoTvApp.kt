@@ -976,7 +976,7 @@ fun JojoTvApp() {
                     onOpenWatch = { destination = Destination.WATCH },
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
-                Destination.COMMUNITY -> CommunityScreen(
+                Destination.EXPLORE -> CommunityScreen(
                     matches = LegendaryMatches,
                     searchQuery = communitySearchQuery,
                     onSearch = { communitySearchQuery = it },
@@ -1214,6 +1214,7 @@ private fun TopBar(
     destination: Destination,
     connected: Boolean,
     livePpvCount: Int,
+    newStoreCount: Int,
     onNavigate: (Destination) -> Unit,
     onSurprise: () -> Unit,
     onConnect: () -> Unit,
@@ -1244,11 +1245,21 @@ private fun TopBar(
             listOf(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
-                Destination.COMMUNITY to "COMUNIDADE",
+                Destination.EXPLORE to "EXPLORAR",
                 Destination.STORE to "LOJA",
                 Destination.WATCH to "WATCH",
             ).forEach { (item, label) ->
-                FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
+                if (item == Destination.STORE) {
+                    FocusAction(
+                        label,
+                        selected = destination == item,
+                        compact = true,
+                        accent = newStoreCount > 0,
+                        badgeText = newStoreCount.takeIf { it > 0 }?.toString(),
+                    ) { onNavigate(item) }
+                } else {
+                    FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
+                }
             }
         }
         FocusAction("SURPREENDA-ME", compact = true, primary = true, onClick = onSurprise)
@@ -1457,77 +1468,144 @@ private fun NewsScreen(
 
 @Composable
 private fun CommunityScreen(
-    matches: List<LegendaryMatch>,
+    events: List<LibraryEvent>,
     searchQuery: String,
     onSearch: (String) -> Unit,
     onOpen: (LibraryEvent) -> Unit,
+    onPlayFight: (LibraryEvent, FightCardMatch) -> Unit,
+    continueWatchingEvent: LibraryEvent?,
+    continueWatchingPosition: Long,
+    onContinueWatching: (LibraryEvent) -> Unit,
 ) {
+    var selectedFilter by remember { mutableStateOf("SHOWS COMPLETOS") }
+    var selectedCompany by remember { mutableStateOf("TODAS") }
     val tokens = normalizeSearch(searchQuery).split(' ').filter(String::isNotBlank)
-    val filtered = remember(matches, tokens) {
-        if (tokens.isEmpty()) matches
-        else matches.filter { match ->
-            val key = normalizeSearch("${match.participants} ${match.event.title} ${match.event.company} ${match.event.date}")
-            tokens.all { key.contains(it) }
+    val allEvents = remember(events) { events.distinctBy { "${it.company}|${it.id}" }.sortedByDescending { it.date } }
+    val shows = remember(allEvents, tokens, selectedCompany) {
+        allEvents.filter { event ->
+            (selectedCompany == "TODAS" || event.company.equals(selectedCompany, true)) &&
+                tokens.all { token -> normalizeSearch("${event.company} ${event.title} ${event.show} ${event.description}").contains(token) }
         }
+    }
+    val fights = remember(allEvents, tokens, selectedCompany) {
+        allEvents.flatMap { event -> event.fightCard.map { event to it } }
+            .filter { (event, match) ->
+                (selectedCompany == "TODAS" || event.company.equals(selectedCompany, true)) &&
+                    tokens.all { token -> normalizeSearch("${match.title} ${match.participants} ${match.stipulation} ${event.title} ${event.company}").contains(token) }
+            }
     }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                androidx.tv.material3.Text("JOJO COMMUNITY · RANKINGS", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-                androidx.tv.material3.Text("Explorar Wrestling", color = White, fontSize = 32.sp, fontWeight = FontWeight.Black)
-                androidx.tv.material3.Text("Notas da comunidade JOJO e avaliações externas · filtre por empresa, ano e fonte.", color = Muted, fontSize = 14.sp)
+                androidx.tv.material3.Text("JOJO TV", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                androidx.tv.material3.Text("EXPLORAR", color = White, fontSize = 32.sp, fontWeight = FontWeight.Black)
+                androidx.tv.material3.Text("Pesquise shows completos e lutas individuais vinculadas aos eventos.", color = Muted, fontSize = 14.sp)
             }
         }
         item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Tag("⭐ COMUNIDADE", Muted)
-                Tag("🔥 LUTAS LENDÁRIAS", Gold)
-                Tag("LUTADORES", Muted)
-                Tag("MELHORES SHOWS", Muted)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FocusAction("SHOWS COMPLETOS", selected = selectedFilter == "SHOWS COMPLETOS", compact = true) { selectedFilter = "SHOWS COMPLETOS" }
+                FocusAction("LUTAS INDIVIDUAIS", selected = selectedFilter == "LUTAS INDIVIDUAIS", compact = true, accent = true) { selectedFilter = "LUTAS INDIVIDUAIS" }
+            }
+        }
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (listOf("TODAS") + CatalogCompanies).forEach { company ->
+                    FocusAction(company, selected = selectedCompany == company, compact = true) { selectedCompany = company }
+                }
             }
         }
         item {
             SearchField(
                 value = searchQuery,
                 onValueChange = onSearch,
-                placeholder = "Buscar pelo nome do lutador · ex.: Kenny Omega",
+                placeholder = if (selectedFilter == "LUTAS INDIVIDUAIS") "Buscar luta, lutador ou show…" else "Buscar show, empresa ou evento…",
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        item {
-            androidx.tv.material3.Text(
-                if (searchQuery.isBlank()) "5 lutas lendárias com evento completo reproduzível no Acervo"
-                else "${filtered.size} resultado(s) para \"${searchQuery.trim()}\"",
-                color = Muted, fontSize = 13.sp,
-            )
-        }
-        if (filtered.isEmpty()) {
-            item { EmptyRail("Nenhuma luta desta seleção combina com essa busca. Tente outro lutador.") }
-        } else {
-            items(filtered, key = { it.event.id }) { match ->
+        if (continueWatchingEvent != null && continueWatchingPosition > 0L) {
+            item {
                 Row(
-                    Modifier.fillMaxWidth().clickFocus { onOpen(match.event) }
-                        .clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(15.dp),
                 ) {
-                    RemoteCover(match.event.thumbnail, "Capa de ${match.event.title}", Modifier.width(176.dp).height(100.dp), match.event.company)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        androidx.tv.material3.Text(match.participants, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        androidx.tv.material3.Text("${match.event.company} · ${match.event.title} · ${match.event.year}", color = Cyan, fontSize = 13.sp)
-                        androidx.tv.material3.Text(match.externalRating, color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        androidx.tv.material3.Text("Vídeo do evento disponível no Acervo · abrir para escolher o player", color = Muted, fontSize = 12.sp)
+                    RemoteCover(continueWatchingEvent.thumbnail, "Capa de ${continueWatchingEvent.title}", Modifier.width(110.dp).height(64.dp), continueWatchingEvent.company)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        androidx.tv.material3.Text("CONTINUAR ASSISTINDO", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                        androidx.tv.material3.Text(continueWatchingEvent.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        androidx.tv.material3.Text("Retomar em ${formatDuration(continueWatchingPosition / 1000.0)}", color = Muted, fontSize = 12.sp)
                     }
-                    androidx.tv.material3.Text("›", color = Cyan, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    FocusAction("CONTINUAR", primary = true, compact = true) { onContinueWatching(continueWatchingEvent) }
                 }
             }
         }
-        item {
-            androidx.tv.material3.Text("A lista inicial mostra somente eventos com fonte direta já integrada ao player JOJO TV. As outras áreas serão preenchidas quando houver registros compatíveis.", color = Muted, fontSize = 12.sp)
+        if (selectedFilter == "SHOWS COMPLETOS") {
+            item { androidx.tv.material3.Text("${shows.size} show(s) no catálogo", color = Muted, fontSize = 13.sp) }
+            if (shows.isEmpty()) item { EmptyRail("Nenhum show encontrado para estes filtros.") }
+            items(shows, key = { "explore-show-${it.company}-${it.id}" }) { event ->
+                Row(
+                    Modifier.fillMaxWidth().clickFocus { onOpen(event) }
+                        .clip(RoundedCornerShape(15.dp)).background(Panel).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(15.dp),
+                ) {
+                    RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(168.dp).height(94.dp), event.company)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        androidx.tv.material3.Text(event.title, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                        androidx.tv.material3.Text("${event.company} · ${event.show} · ${event.date}", color = Cyan, fontSize = 12.sp)
+                        androidx.tv.material3.Text(
+                            when {
+                                event.availableVideoSources().isNotEmpty() -> "${event.availableVideoSources().size} fonte(s) disponível(is)"
+                                event.fightCard.isNotEmpty() -> "Card cadastrado · vídeo do show ainda não vinculado"
+                                else -> "Ficha e programação do evento"
+                            },
+                            color = Muted, fontSize = 12.sp,
+                        )
+                        if (event.fightCard.isNotEmpty()) androidx.tv.material3.Text("${event.fightCard.size} luta(s) vinculada(s)", color = Gold, fontSize = 12.sp)
+                    }
+                    FocusAction("VER SHOW", compact = true, onClick = { onOpen(event) })
+                }
+            }
+        } else {
+            item { androidx.tv.material3.Text("${fights.size} luta(s) individual(is) cadastrada(s)", color = Muted, fontSize = 13.sp) }
+            if (fights.isEmpty()) item {
+                EmptyRail("Nenhuma luta individual vinculada apareceu neste catálogo ainda. Quando o feed disponibilizar as lutas separadas, elas serão listadas aqui.")
+            }
+            items(fights, key = { (event, match) -> "explore-fight-${event.id}-${match.id}-${match.title}" }) { (event, match) ->
+                Row(
+                    Modifier.fillMaxWidth().clickFocus {
+                        if (match.sources.isNotEmpty()) onPlayFight(event, match) else onOpen(event)
+                    }
+                        .clip(RoundedCornerShape(15.dp)).background(Panel).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(15.dp),
+                ) {
+                    RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(150.dp).height(84.dp), event.company)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        androidx.tv.material3.Text(match.title, color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                        androidx.tv.material3.Text("${event.company} · ${event.title} · ${event.date}", color = Cyan, fontSize = 12.sp)
+                        if (match.stipulation.isNotBlank()) androidx.tv.material3.Text(match.stipulation, color = Gold, fontSize = 11.sp)
+                        androidx.tv.material3.Text(
+                            if (match.sources.isNotEmpty()) "${match.sources.size} fonte(s) próprias para esta luta"
+                            else "Luta listada; aguardando vínculo de vídeo individual",
+                            color = Muted, fontSize = 11.sp,
+                        )
+                    }
+                    FocusAction(
+                        if (match.sources.isNotEmpty()) "VER FONTES" else "VER SHOW",
+                        compact = true,
+                        primary = match.sources.isNotEmpty(),
+                        onClick = {
+                            if (match.sources.isNotEmpty()) onPlayFight(event, match) else onOpen(event)
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -1540,7 +1618,8 @@ private fun ScheduleEventDetail(
     ownedProduct: PpvProduct?,
     ppvOffer: PpvProduct?,
     resolvingSources: Boolean,
-    onChoosePlayer: (LibraryEvent) -> Unit,
+    onChooseSource: (LibraryEvent) -> Unit,
+    onViewFights: (LibraryEvent) -> Unit,
     onPlayPpv: (PpvProduct) -> Unit,
     onOpenPpv: (PpvProduct) -> Unit,
     onOpenOfficial: (String) -> Unit,
@@ -1548,9 +1627,10 @@ private fun ScheduleEventDetail(
 ) {
     val onAir = event.isLiveAt(nowMillis)
     val poster = event.posterUrl.ifBlank { schedulePosterFallback(event) }
+    val isCollision = event.company.equals("AEW", true) && event.title.contains("Collision", true)
     ModalScrim(onDismiss) {
         Row(
-            Modifier.fillMaxWidth(0.84f).height(420.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(26.dp),
+            Modifier.fillMaxWidth(0.84f).height(470.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(26.dp),
             horizontalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             if (poster.isNotBlank()) RemoteCover(poster, "Pôster de ${event.title}", Modifier.width(210.dp).fillMaxHeight(), event.company)
@@ -1561,14 +1641,21 @@ private fun ScheduleEventDetail(
                 }
                 androidx.tv.material3.Text(event.title, color = White, fontSize = 27.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 androidx.tv.material3.Text("${event.date} · ${event.displayStartTime()} · ${event.timezone}", color = Muted, fontSize = 14.sp)
-                if (event.venue.isNotBlank()) androidx.tv.material3.Text(event.venue, color = Muted, fontSize = 13.sp)
+                if (event.venue.isNotBlank()) androidx.tv.material3.Text(event.venue, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                if (event.location.isNotBlank()) androidx.tv.material3.Text(event.location, color = Muted, fontSize = 12.sp)
+                if (event.description.isNotBlank()) {
+                    androidx.tv.material3.Text(event.description, color = Muted, fontSize = 13.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                }
                 if (resolvingSources && playableEvent == null) {
-                    StatusLine("Verificando o catálogo completo desta companhia para procurar uma fonte de vídeo compatível…")
-                } else if (playableEvent == null && ownedProduct == null) {
-                    StatusLine("Ainda não existe vídeo compatível confirmado para este evento. O card e o status AO VIVO não significam que uma transmissão esteja disponível.")
+                    StatusLine("Consultando o catálogo para encontrar as fontes cadastradas deste show…")
+                } else if (playableEvent == null && ownedProduct == null && event.description.isBlank()) {
+                    StatusLine("Este evento está na programação, mas ainda não tem uma fonte de vídeo pública vinculada.")
                 }
                 if (playableEvent != null) {
-                    FocusAction("ESCOLHER PLAYER", primary = true, onClick = { onChoosePlayer(playableEvent) })
+                    FocusAction("ESCOLHER FONTE", primary = true, onClick = { onChooseSource(playableEvent) })
+                    if (playableEvent.fightCard.isNotEmpty()) {
+                        FocusAction("VER LUTAS INDIVIDUAIS VINCULADAS", accent = true, onClick = { onViewFights(playableEvent) })
+                    }
                 }
                 if (ownedProduct != null) {
                     FocusAction("ASSISTIR · JOJO WATCH", primary = true, onClick = { onPlayPpv(ownedProduct) })
@@ -1577,7 +1664,9 @@ private fun ScheduleEventDetail(
                 }
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (event.officialUrl.isNotBlank()) FocusAction("SITE OFICIAL", compact = true, onClick = { onOpenOfficial(event.officialUrl) })
+                    if (!isCollision && event.officialUrl.isNotBlank()) {
+                        FocusAction("SITE OFICIAL", compact = true, onClick = { onOpenOfficial(event.officialUrl) })
+                    }
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
@@ -1586,26 +1675,32 @@ private fun ScheduleEventDetail(
 }
 
 @Composable
-private fun PlayerChooserDialog(
-    event: LibraryEvent,
-    onUseJojo: () -> Unit,
-    onUseExternal: () -> Unit,
-    onUseBilibili: () -> Unit,
+private fun SourceChooserDialog(
+    title: String,
+    subtitle: String,
+    sources: List<LibraryVideoSource>,
+    onChoose: (LibraryVideoSource) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalScrim(onDismiss) {
         Column(
-            Modifier.fillMaxWidth(0.62f).clip(RoundedCornerShape(22.dp)).background(Panel).padding(28.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
+            Modifier.fillMaxWidth(0.62f).heightIn(min = 240.dp, max = 560.dp)
+                .clip(RoundedCornerShape(22.dp)).background(Panel).padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            androidx.tv.material3.Text("ESCOLHER PLAYER", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
-            androidx.tv.material3.Text(event.title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            androidx.tv.material3.Text("${event.company} · ${event.date}", color = Muted, fontSize = 13.sp)
-            if (event.publicPlaybackUrl.isNotBlank()) {
-                FocusAction("PLAYER JOJO TV", primary = true, onClick = onUseJojo)
-                FocusAction("ESCOLHER OUTRO PLAYER INSTALADO", accent = true, onClick = onUseExternal)
+            androidx.tv.material3.Text("ESCOLHER FONTE", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+            androidx.tv.material3.Text(title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            androidx.tv.material3.Text(subtitle, color = Muted, fontSize = 13.sp)
+            androidx.tv.material3.Text("Todas as fontes abrem pelo player interno JOJO TV.", color = Muted, fontSize = 12.sp)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 10.dp)) {
+                items(sources, key = { "${it.id}-${it.url}" }) { source ->
+                    FocusAction(
+                        "${source.label} · ${source.provider.uppercase()}",
+                        primary = true,
+                        onClick = { onChoose(source) },
+                    )
+                }
             }
-            if (event.bilibiliUrl.isNotBlank()) FocusAction("BILIBILI INTEGRADO", onClick = onUseBilibili)
             FocusAction("CANCELAR", compact = true, onClick = onDismiss)
         }
     }
@@ -2361,27 +2456,50 @@ private fun PairingScreen(
 }
 
 @Composable
-private fun EventDetail(event: LibraryEvent, hasPublicPlayback: Boolean, hasExternalSources: Boolean, hasPpvOffer: Boolean, bilibiliUrl: String, busyMessage: String, onDismiss: () -> Unit, onViewCard: () -> Unit, onOpenPpv: () -> Unit, onPlay: () -> Unit) {
+private fun EventDetail(
+    event: LibraryEvent,
+    hasPpvOffer: Boolean,
+    busyMessage: String,
+    onDismiss: () -> Unit,
+    onViewCard: () -> Unit,
+    onOpenPpv: () -> Unit,
+    onChooseSource: () -> Unit,
+) {
+    val sources = event.availableVideoSources()
+    val hasLinkedIndividualFights = event.fightCard.any { it.sources.isNotEmpty() }
     ModalScrim(onDismiss) {
-        Row(Modifier.fillMaxWidth(0.82f).height(380.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Row(
+            Modifier.fillMaxWidth(0.84f).height(460.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
             RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(220.dp).fillMaxHeight(), event.company)
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 androidx.tv.material3.Text(event.company, color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 androidx.tv.material3.Text(event.title, color = White, fontSize = 29.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 androidx.tv.material3.Text(listOf(event.date, event.year.takeIf { it > 0 }?.toString().orEmpty()).filter(String::isNotBlank).joinToString(" · "), color = Muted, fontSize = 15.sp)
-                androidx.tv.material3.Text(event.description.ifBlank { "Conteúdo do catálogo JOJO Library." }, color = Muted, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (event.venue.isNotBlank()) androidx.tv.material3.Text(event.venue, color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                if (event.location.isNotBlank()) androidx.tv.material3.Text(event.location, color = Muted, fontSize = 12.sp)
                 androidx.tv.material3.Text(
-                    when { hasPublicPlayback -> "Fonte pública compatível · Internet Archive"; bilibiliUrl.isNotBlank() -> "Fonte no Bilibili · abre a página do vídeo na TV (pode depender da sua região)"; hasExternalSources -> "Fonte presente · formato ou player ainda não integrado à TV"; else -> "Sem fonte de vídeo no catálogo" },
-                    color = if (hasPublicPlayback) Cyan else Muted, fontSize = 13.sp,
+                    event.description.ifBlank { "Ficha do evento no catálogo JOJO TV." },
+                    color = Muted, fontSize = 14.sp, maxLines = 5, overflow = TextOverflow.Ellipsis,
+                )
+                androidx.tv.material3.Text(
+                    if (sources.isNotEmpty()) "${sources.size} fonte(s) cadastrada(s) para este show"
+                    else "O show está no catálogo, mas ainda não há fonte de vídeo vinculada.",
+                    color = if (sources.isNotEmpty()) Cyan else Muted, fontSize = 12.sp,
                 )
                 Spacer(Modifier.weight(1f))
                 if (busyMessage.isNotBlank()) StatusLine(busyMessage)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FocusAction("VER CARD", compact = true, onClick = onViewCard)
-                    if (hasPpvOffer) FocusAction("PPV / OFERTA", compact = true, accent = true, onClick = onOpenPpv)
-                    if (hasPublicPlayback || bilibiliUrl.isNotBlank()) {
-                        FocusAction("ESCOLHER PLAYER", compact = true, accent = true, onClick = onPlay)
+                    if (event.fightCard.isNotEmpty()) {
+                        FocusAction(
+                            if (hasLinkedIndividualFights) "VER LUTAS INDIVIDUAIS VINCULADAS" else "VER CARD",
+                            compact = true,
+                            onClick = onViewCard,
+                        )
                     }
+                    if (hasPpvOffer) FocusAction("PPV / OFERTA", compact = true, accent = true, onClick = onOpenPpv)
+                    if (sources.isNotEmpty()) FocusAction("ESCOLHER FONTE", compact = true, accent = true, onClick = onChooseSource)
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
