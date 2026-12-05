@@ -10,7 +10,6 @@ on:
       - 'gradle/**'
       - '.github/workflows/verify-android-tv.yml'
       - '.github/workflows/build-android-tv.yml'
-      - '.github/workflows/build-android-tv.yml'
   push:
     branches:
       - 'fix/**'
@@ -54,3 +53,19 @@ jobs:
 
       - name: Compile Android TV app
         run: gradle --no-daemon :app:compileDebugKotlin --stacktrace
+
+      - name: Build JOJO TV 1.0.1 test APK
+        run: |
+          gradle --no-daemon :app:assembleDebug \
+            -PappVersionCode=10001 \
+            -PappVersionName=1.0.1 \
+            --stacktrace
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload JOJO TV 1.0.1 test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jojo-tv-1.0.1-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
