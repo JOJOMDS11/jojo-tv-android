@@ -126,8 +126,6 @@ private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING
 /** Uma linha da aba AO VIVO: o PPV, se esta conta já comprou e se está realmente no ar. */
 private data class LiveEntry(val product: PpvProduct, val owned: Boolean, val onAir: Boolean)
 
-private data class LegendaryMatch(val participants: String, val externalRating: String, val event: LibraryEvent)
-
 private data class PendingSourceSelection(
     val event: LibraryEvent,
     val title: String,
@@ -151,59 +149,6 @@ private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = bui
 
 private const val AEW_WORLDS_END_ARTWORK =
     "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
-
-private val LegendaryMatches = listOf(
-    LegendaryMatch(
-        "Kazuchika Okada vs. Kenny Omega", "9,80/10 · Cagematch",
-        LibraryEvent("njpw:2017-01-04:ppv:wrestlekingdom112017", "NJPW", "Wrestle Kingdom 11", "2017-01-04", 2017,
-            "https://archive.org/download/njpw-wrestle-kingdom-11-1080p-eng-2017/njpw-wrestle-kingdom-11-1080p-eng-2017.thumbs/NJPW%20Wrestle%20Kingdom%2011%20%282017%29%20%28ENG%29%20540p_007304.jpg",
-            "Luta lendária de Kazuchika Okada contra Kenny Omega.", 21001.0,
-            "https://archive.org/download/njpw-wrestle-kingdom-11-1080p-eng-2017/NJPW%20Wrestle%20Kingdom%2011%20%282017%29%20%28ENG%29%20540p.mp4",
-            "mp4", true, "PPV", true,
-            fightCard = listOf(FightCardMatch("Kazuchika Okada vs. Kenny Omega", "Kazuchika Okada vs. Kenny Omega"))
-        )
-    ),
-    LegendaryMatch(
-        "Kenny Omega vs. Will Ospreay", "9,73/10 · Cagematch",
-        LibraryEvent("njpw:2023-01-04:ppv:wrestlekingdom17night12023", "NJPW", "Wrestle Kingdom 17 — Night 1", "2023-01-04", 2023,
-            "https://archive.org/download/njpw-wrestle-kingdom-17-night-1-12-iwgp-world-heavyweight/njpw-wrestle-kingdom-17-night-1-12-iwgp-world-heavyweight.thumbs/NJPW%20Wrestle%20Kingdom%2017%20%28Night%201%29%20%282023%29%20%28ENG%29_007680.jpg",
-            "Wrestle Kingdom 17 — Night 1.", 22088.0,
-            "https://archive.org/download/njpw-wrestle-kingdom-17-night-1-12-iwgp-world-heavyweight/NJPW%20Wrestle%20Kingdom%2017%20%28Night%201%29%20%282023%29%20%28ENG%29.mp4",
-            "mp4", true, "PPV", true,
-            fightCard = listOf(FightCardMatch("Kenny Omega vs. Will Ospreay", "Kenny Omega vs. Will Ospreay"))
-        )
-    ),
-    LegendaryMatch(
-        "Shawn Michaels vs. The Undertaker", "9,63/10 · Cagematch",
-        LibraryEvent("wwe:2009-04-05:ppv", "WWE", "WrestleMania 25", "2009-04-05", 2009,
-            "https://archive.org/download/VPPEWW2009_tsc1996/VPPEWW2009_tsc1996.thumbs/WWE%20WrestleMania%2025%202009_000678.jpg",
-            "WrestleMania 25.", 14249.4,
-            "https://archive.org/download/VPPEWW2009_tsc1996/WWE%20WrestleMania%2025%202009.mp4",
-            "mp4", true, "PPV", true,
-            fightCard = listOf(FightCardMatch("Shawn Michaels vs. The Undertaker", "Shawn Michaels vs. The Undertaker"))
-        )
-    ),
-    LegendaryMatch(
-        "AJ Styles vs. Christopher Daniels vs. Samoa Joe", "9,67/10 · Cagematch",
-        LibraryEvent("tna:2005-09-11:ppv:unbreakable", "TNA", "Unbreakable", "2005-09-11", 2005,
-            "https://i.ytimg.com/vi/mTm3IQBzKmI/hqdefault.jpg",
-            "Unbreakable 2005.", 10285.08,
-            "https://archive.org/download/tnappv/2005/TNA%20Unbreakable%202005.mp4",
-            "mp4", true, "PPV", true,
-            fightCard = listOf(FightCardMatch("AJ Styles vs. Christopher Daniels vs. Samoa Joe", "AJ Styles vs. Christopher Daniels vs. Samoa Joe"))
-        )
-    ),
-    LegendaryMatch(
-        "Kenta Kobashi vs. Samoa Joe", "9,67/10 · Cagematch",
-        LibraryEvent("roh:2005-10-01:ppv:joevskobashi", "ROH", "Joe vs. Kobashi", "2005-10-01", 2005,
-            "https://archive.org/download/2005-02-19-roh-3rd-anniversary-celebration-day-1/2005-02-19-roh-3rd-anniversary-celebration-day-1.thumbs/2005-10-01%20ROH%20Joe%20vs.%20Kobashi_003594.jpg",
-            "ROH: Joe vs. Kobashi.", 10789.0,
-            "https://archive.org/download/2005-02-19-roh-3rd-anniversary-celebration-day-1/2005-10-01%20ROH%20Joe%20vs.%20Kobashi.mp4",
-            "mp4", true, "PPV", true,
-            fightCard = listOf(FightCardMatch("Kenta Kobashi vs. Samoa Joe", "Kenta Kobashi vs. Samoa Joe"))
-        )
-    )
-)
 
 private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PAIR }
 
