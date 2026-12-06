@@ -1,7 +1,0 @@
-# Alternativa para hospedagens que usam Nixpacks (Render com runtime Node
-# segue render.yaml). @napi-rs/canvas já possui binários pré-compilados.
-[phases.install]
-cmds = ["npm ci --include=dev"]
-
-[start]
-cmd = "npm start"
