@@ -3,6 +3,16 @@ package com.jojo.tv.data
 import org.json.JSONObject
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
+    /**
+     * Acervo público contém somente mídia reproduzível. Uma fonte individual de luta
+     * também conta, mesmo quando o show completo não tem vídeo.
+     */
+    private fun LibraryEvent.hasPlayableCatalogVideo(): Boolean =
+        sources.any { it.url.isNotBlank() } ||
+            publicPlaybackUrl.isNotBlank() ||
+            bilibiliUrl.isNotBlank() ||
+            fightCard.any { match -> match.sources.any { it.url.isNotBlank() } }
+
     // Os catálogos completos de cada companhia são grandes. Mantém apenas os dois mais recentes
     // em memória; a busca global já mantém seus próprios resultados e não precisa duplicar os 10 arquivos.
     private val companyCache: MutableMap<String, List<LibraryEvent>> =
@@ -302,7 +312,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        return sortNewsEvents(enriched)
+        return sortNewsEvents(enriched.filter { it.hasPlayableCatalogVideo() })
     }
 
     /** Agenda oficial separada da loja: não exige produto, preço ou configuração de venda. */
@@ -472,7 +482,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        val sorted = sortEvents(enriched)
+        val sorted = sortEvents(enriched.filter { it.hasPlayableCatalogVideo() })
         companyCache[key] = sorted
         return sorted
     }
@@ -690,7 +700,18 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
      */
     suspend fun loadLegendaryMatches(deviceToken: String): List<LegendaryMatch> {
         require(deviceToken.isNotBlank()) { "Conecte esta TV à sua conta JOJO." }
-        val root = api.get("${NetworkApi.PPV_API}/api/tv/legendary", deviceToken, timeoutSeconds = 25)
+        // A curadoria local não pode desaparecer quando a rota Oracle ainda não foi implantada.
+        // Erros de autenticação continuam sendo fatais; falhas operacionais usam o snapshot.
+        val root = try {
+            api.get("${NetworkApi.PPV_API}/api/tv/legendary", deviceToken, timeoutSeconds = 25)
+        } catch (error: ApiException) {
+            if (error.status == 401 || error.status == 403) throw error
+            JSONObject()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            JSONObject()
+        }
         val criticRows = parseLegendaryRows(root.optJSONArray("rows"))
         val communityRows = parseLegendaryRows(root.optJSONArray("community_notes"))
         val withCuratedSnapshot = mergeLegendaryRatings(criticRows, curatedLegendaryRows())
