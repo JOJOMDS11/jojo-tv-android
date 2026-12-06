@@ -844,9 +844,9 @@ fun PlayerScreen(
         val root = webRootHolder[0] ?: return@LaunchedEffect
         if (root.width <= 0 || root.height <= 0) return@LaunchedEffect
 
-        repeat(7) { attempt ->
-            delay(if (attempt == 0) 1200L else 1100L)
-            if (webFullscreen) return@LaunchedEffect
+        repeat(5) { attempt ->
+            delay(if (attempt == 0) 900L else 800L)
+            if (webFullscreen || pointerMode) return@LaunchedEffect
             val state = web.evalString(transportScript("state"))
             if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
                 autoplayNeedsClick = false
@@ -854,7 +854,7 @@ fun PlayerScreen(
             }
 
             web.evalString(transportScript("play"))
-            delay(450)
+            delay(350)
             val afterPlay = web.evalString(transportScript("state"))
             if (afterPlay == "playing" || (afterPlay == "none" && audio?.isMusicActive == true)) {
                 autoplayNeedsClick = false
