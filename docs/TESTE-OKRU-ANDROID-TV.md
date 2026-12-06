@@ -20,28 +20,27 @@ Com depuração USB/rede habilitada, conecte a TV ao computador. No Chrome do co
 - Aperte VERDE para alternar entre quatro modos: controle JS, OK como toque no player, User-Agent móvel e passagem de setas/OK à WebView. Os modos que mudam User-Agent recarregam o vídeo.
 - Anote qual modo inicia o vídeo e se a barra de estado acompanha a pausa/retomada real.
 
-## Uso do autoplay e da qualidade
+## Mouse do controle remoto · OK.ru e Bilibili
 
-Ao abrir o vídeo, o app tenta iniciar a reprodução automaticamente. Se o embed não iniciar, o app ativa automaticamente o modo de navegação, sem mostrar cursor. Use as setas do controle para percorrer os controles do OK.ru e pressione **OK** para selecionar **Play**.
+O botão **AZUL** liga ou desliga o mouse virtual grande nos dois provedores. O cursor deve aparecer sobre o vídeo e continuar visível mesmo quando o site abre um pop-out/tela cheia.
 
-Para mudar a qualidade, aperte **AZUL** para entrar no modo de navegação (ou sair dele). Use **↑ / ↓ / ← / →** para chegar à engrenagem, pressione **OK** para abrir as configurações e navegue até a qualidade desejada. **VOLTAR** fecha o modo de navegação sem fechar o vídeo; **AZUL** também sai. Fora desse modo, **← / →** continuam fazendo busca de 10 segundos e **OK** pausa/continua.
+- **↑ / ↓ / ← / →** movem o ponteiro.
+- **OK** envia um clique no ponto indicado pelo ponteiro.
+- **AZUL** liga/desliga o mouse.
+- **VOLTAR** fecha primeiro a tela cheia/pop-out do player; se não houver tela cheia, desliga o mouse ou sai do vídeo.
+- Se o OK.ru exigir uma interação para iniciar, o app também ativa o mouse automaticamente após tentar o autoplay.
 
-Nesse modo, o app entrega os eventos originais do controle diretamente à WebView do OK.ru, em vez de desenhar cursor ou simular toques. O foco e as opções disponíveis dependem de como o próprio player expõe seus controles; um elemento que o OK.ru não torne focável pode não responder ao D-pad. Por isso, a navegação e a troca de qualidade ainda precisam ser confirmadas em uma TV física.
+### OK.ru: trocar qualidade ou fechar avisos
 
-## Controles do Bilibili na Android TV
+Aponte para o **X** de uma faixa do site e pressione **OK** para dispensá-la. Para mudar a qualidade, aperte **AZUL**, leve o cursor até a engrenagem **⚙**, pressione **OK** e selecione a resolução no menu do próprio OK.ru. O app mantém a barra JOJO de reprodução e os atalhos de busca.
 
-No player hospedado em `bilibili.tv`, a tecla **AZUL** alterna o modo de navegação por foco. Ele não desenha nem movimenta cursor virtual.
+### Bilibili: fechar o pop-out
 
-- Ao entrar, o app tenta revelar os controles e focar a barra de progresso.
-- **↑ / ↓** percorrem os controles focáveis, como TAB e SHIFT+TAB.
-- **← / →** buscam 10 segundos por toque; com um controle de progresso focado, ajustam a posição do vídeo. Segurar acelera o salto.
-- **OK** ativa o controle focado; fora de um controle, pausa/continua.
-- **CH+ / CH−** saltam cinco minutos.
-- **AZUL** sai do modo de navegação; **VOLTAR** também fecha esse modo antes de sair do player.
+Quando o Bilibili abre um vídeo em pop-out/tela cheia, aperte **AZUL**. O ponteiro fica acima dessa camada; use as setas para posicioná-lo sobre o **X** e pressione **OK**. Também é possível usar **VOLTAR** para sair da tela cheia sem encerrar imediatamente a sessão do vídeo. Quando os controles estão visíveis, a engrenagem **⚙** pode ser acionada do mesmo modo.
 
-Se o player não expuser controles acessíveis ao documento principal, o app tenta enviar TAB/SHIFT+TAB diretamente à WebView. A busca de tempo usa o elemento HTML5 `video` quando ele está acessível; um iframe de outra origem pode impedir o acesso programático aos controles internos.
+Os controles e menus continuam pertencendo aos sites. O mouse virtual envia cliques à camada visível; a posição e a disponibilidade dos botões variam conforme o player e precisam ser confirmadas em uma TV física. O teste de compilação do GitHub não substitui esse teste visual.
 
-Teste em uma TV física: abra um vídeo do Bilibili, confira se a barra de progresso recebe o foco ao apertar AZUL, navegue até qualidade/configurações com ↑/↓, confirme com OK e teste a posição do vídeo com ←/→. O build de CI confirma compilação, mas não substitui esse teste visual no player real.
+
 
 ## Chrome DevTools
 

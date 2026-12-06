@@ -806,6 +806,7 @@ fun PlayerScreen(
     val pointerViewHolder = remember { arrayOfNulls<View>(1) }
     var pointerX by remember(grant.sessionToken) { mutableStateOf(0f) }
     var pointerY by remember(grant.sessionToken) { mutableStateOf(0f) }
+    val pointerDensity = remember(context) { context.resources.displayMetrics.density }
     fun setPointerMode(enabled: Boolean) {
         pointerMode = enabled
         hintVisible = true
@@ -814,9 +815,11 @@ fun PlayerScreen(
         if (enabled && cursor != null && root != null && root.width > 0 && root.height > 0) {
             pointerX = root.width / 2f
             pointerY = root.height / 2f
-            cursor.translationX = pointerX - 5f
-            cursor.translationY = pointerY - 3f
+            cursor.translationX = pointerX - 8f * pointerDensity
+            cursor.translationY = pointerY - 5f * pointerDensity
             cursor.visibility = View.VISIBLE
+            cursor.elevation = 100f * pointerDensity
+            cursor.bringToFront()
         } else {
             cursor?.visibility = View.GONE
         }
@@ -887,6 +890,10 @@ fun PlayerScreen(
         }
         fullscreenCallbackHolder[0]?.onCustomViewHidden()
         fullscreenCallbackHolder[0] = null
+        pointerViewHolder[0]?.let { pointer ->
+            pointer.elevation = 100f * pointerDensity
+            pointer.bringToFront()
+        }
         if (activity != null) {
             if (wasWindowFullscreen) activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
@@ -929,19 +936,17 @@ fun PlayerScreen(
                     cursorBackKeyConsumed = false
                     if (consumed) return@cursorHandler true
                 }
-                if (isOkRu && blueKey) return@cursorHandler true
                 if (isOkRu && okRuNavMode && event.keyCode in setOf(
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
                 )) return@cursorHandler false
-                if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && (event.keyCode == KeyEvent.KEYCODE_PROG_GREEN || event.keyCode == KeyEvent.KEYCODE_PROG_RED)) return@cursorHandler true
-                if (isBilibili && (blueKey || (bilibiliNavMode && event.keyCode in setOf(
+                if (isBilibili && bilibiliNavMode && event.keyCode in setOf(
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
-                )))) return@cursorHandler true
+                )) return@cursorHandler true
                 return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu, isBilibili) != null
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
@@ -969,8 +974,13 @@ fun PlayerScreen(
                 return@cursorHandler true
             }
 
-            if (isOkRu && blueKey) {
-                setOkRuNavMode(!okRuNavMode)
+            if (blueKey) {
+                val enableMouse = !pointerMode
+                if (okRuNavMode) setOkRuNavMode(false)
+                if (bilibiliNavMode) setBilibiliNavMode(false)
+                setPointerMode(enableMouse)
+                transportToast = (transportToast.first + 1) to
+                    if (enableMouse) "MOUSE ATIVADO · SETAS MOVEM · OK CLICA" else "MOUSE DESATIVADO"
                 return@cursorHandler true
             }
             if (isOkRu && okRuNavMode) {
@@ -987,10 +997,6 @@ fun PlayerScreen(
                         return@cursorHandler false
                     }
                 }
-            }
-            if (isBilibili && blueKey) {
-                setBilibiliNavMode(!bilibiliNavMode)
-                return@cursorHandler true
             }
             if (isBilibili && bilibiliNavMode) {
                 val web = webHolder[0] ?: return@cursorHandler true
@@ -1071,10 +1077,6 @@ fun PlayerScreen(
                     }
                 }
             }
-            if (blueKey) {
-                setPointerMode(!pointerMode)
-                return@cursorHandler true
-            }
             if (!pointerMode && longDown && !isBilibili && !isOkRu) {
                 setPointerMode(true)
                 return@cursorHandler true
@@ -1119,25 +1121,36 @@ fun PlayerScreen(
                     }
                     pointerX = pointerX.coerceIn(4f, (root.width - 4).coerceAtLeast(4).toFloat())
                     pointerY = pointerY.coerceIn(4f, (root.height - 4).coerceAtLeast(4).toFloat())
-                    cursor.translationX = pointerX - 5f
-                    cursor.translationY = pointerY - 3f
+                    cursor.translationX = pointerX - 8f * pointerDensity
+                    cursor.translationY = pointerY - 5f * pointerDensity
+                    cursor.bringToFront()
                     return@cursorHandler true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                     val web = webHolder[0] ?: return@cursorHandler true
-                    web.requestFocus()
+                    val root = webRootHolder[0] ?: return@cursorHandler true
+                    val target = fullscreenViewHolder[0] ?: web
+                    val rootLocation = IntArray(2)
+                    val targetLocation = IntArray(2)
+                    root.getLocationOnScreen(rootLocation)
+                    target.getLocationOnScreen(targetLocation)
+                    val localX = (pointerX + rootLocation[0] - targetLocation[0])
+                        .coerceIn(0f, target.width.coerceAtLeast(1).toFloat())
+                    val localY = (pointerY + rootLocation[1] - targetLocation[1])
+                        .coerceIn(0f, target.height.coerceAtLeast(1).toFloat())
+                    target.requestFocus()
                     val downTime = SystemClock.uptimeMillis()
                     val down = MotionEvent.obtain(
-                        downTime, downTime, MotionEvent.ACTION_DOWN, pointerX, pointerY, 0
+                        downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0
                     )
                     val up = MotionEvent.obtain(
-                        downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, pointerX, pointerY, 0
+                        downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, localX, localY, 0
                     )
                     try {
-                        web.dispatchTouchEvent(down)
-                        web.dispatchTouchEvent(up)
+                        target.dispatchTouchEvent(down)
+                        target.dispatchTouchEvent(up)
                     } finally {
                         down.recycle()
                         up.recycle()
@@ -1148,7 +1161,7 @@ fun PlayerScreen(
                 KeyEvent.KEYCODE_BACK,
                 KeyEvent.KEYCODE_ESCAPE -> {
                     cursorBackKeyConsumed = true
-                    setPointerMode(false)
+                    if (webFullscreen) exitWebFullscreen() else setPointerMode(false)
                     return@cursorHandler true
                 }
                 else -> return@cursorHandler true
@@ -1211,7 +1224,7 @@ fun PlayerScreen(
         if (web.evalString(transportScript("state")) != "playing" &&
             !(audio?.isMusicActive == true)) {
             autoplayNeedsClick = true
-            if (isOkRu) setOkRuNavMode(true) else setPointerMode(true)
+            setPointerMode(true)
         }
     }
     LaunchedEffect(overlaysVisible) {
@@ -1408,6 +1421,10 @@ fun PlayerScreen(
                                             ),
                                         )
                                         webFullscreen = true
+                                        pointerViewHolder[0]?.let { pointer ->
+                                            pointer.elevation = 100f * pointerDensity
+                                            pointer.bringToFront()
+                                        }
                                     }
 
                                     override fun onHideCustomView() {
@@ -1462,6 +1479,7 @@ fun PlayerScreen(
                             }
                             root.addView(web)
                             val cursorView = object : View(webContext) {
+                                private val density = webContext.resources.displayMetrics.density
                                 private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     color = android.graphics.Color.WHITE
                                     style = Paint.Style.FILL
@@ -1469,16 +1487,16 @@ fun PlayerScreen(
                                 private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     color = android.graphics.Color.BLACK
                                     style = Paint.Style.STROKE
-                                    strokeWidth = 4f
+                                    strokeWidth = 5f * density
                                 }
                                 private val arrow = Path().apply {
-                                    moveTo(5f, 3f)
-                                    lineTo(5f, 34f)
-                                    lineTo(13f, 26f)
-                                    lineTo(20f, 39f)
-                                    lineTo(27f, 35f)
-                                    lineTo(20f, 22f)
-                                    lineTo(34f, 22f)
+                                    moveTo(8f * density, 5f * density)
+                                    lineTo(8f * density, 58f * density)
+                                    lineTo(23f * density, 43f * density)
+                                    lineTo(38f * density, 69f * density)
+                                    lineTo(52f * density, 61f * density)
+                                    lineTo(37f * density, 36f * density)
+                                    lineTo(61f * density, 36f * density)
                                     close()
                                 }
                                 override fun onDraw(canvas: Canvas) {
@@ -1490,9 +1508,12 @@ fun PlayerScreen(
                                 isClickable = false
                                 isFocusable = false
                                 visibility = View.GONE
-                                elevation = 20f
+                                elevation = 100f * density
                             }
-                            root.addView(cursorView, FrameLayout.LayoutParams(42, 46))
+                            root.addView(
+                                cursorView,
+                                FrameLayout.LayoutParams((76f * density).toInt(), (88f * density).toInt()),
+                            )
                             pointerViewHolder[0] = cursorView
                             root
                         },
@@ -1550,7 +1571,11 @@ fun PlayerScreen(
                         }
                     }
                     androidx.tv.material3.Text(
-                        "← voltar · OK pausa/continua · → avançar (segure para acelerar) · CH± = 5 min",
+                        if (isOkRu || isBilibili) {
+                            "AZUL = MOUSE · SETAS movem · OK clica · ⚙ QUALIDADE no player · VOLTAR fecha tela cheia"
+                        } else {
+                            "← voltar · OK pausa/continua · → avançar (segure para acelerar) · CH± = 5 min"
+                        },
                         color = Color(0xFF9A95B8), fontSize = 12.sp,
                     )
                 }
@@ -1570,13 +1595,15 @@ fun PlayerScreen(
         if (hintVisible || pointerMode || bilibiliNavMode || okRuNavMode) {
             androidx.tv.material3.Text(
                 when {
+                    pointerMode && isBilibili -> "MOUSE BILIBILI ATIVO · SETAS MOVEM · OK CLICA NO X DO POP-OUT OU NA ⚙ · AZUL DESLIGA"
+                    pointerMode && isOkRu -> "MOUSE OK.RU ATIVO · SETAS ATÉ ⚙ QUALIDADE · OK CLICA · AZUL DESLIGA"
+                    pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · MOUSE ATIVO · SETAS ATÉ PLAY · OK CLICA" else "MOUSE ATIVO · SETAS MOVEM · OK CLICA · AZUL DESLIGA"
                     bilibiliNavMode -> "BILIBILI · ↑/↓ troca controle · ←/→ busca na barra · OK ativa · AZUL fecha"
-                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL navega controles"
+                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL liga MOUSE para fechar X"
                     okRuNavMode -> "OK.RU · ↑ ↓ ← → navegam · OK seleciona · VOLTAR ou AZUL sai"
-                    pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · SETAS ATÉ PLAY · OK CLICA · ⚙ MUDA QUALIDADE" else "CURSOR · SETAS ATÉ PLAY OU ⚙ QUALIDADE · OK CLICA · AZUL FECHA"
-                    overlaysVisible && isOkRu -> "OK.RU · AZUL navega controles · setas movem · OK seleciona · VOLTAR sai"
-                    overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o cursor · MENU, INFO ou AMARELO limpa a tela"
-                    else -> if (isOkRu) "OK.RU · AZUL navega os controles do vídeo" else "Tela limpa · AZUL ou segure ↓ para mover o cursor e clicar no Play"
+                    overlaysVisible && isOkRu -> "OK.RU · AZUL liga MOUSE · setas movem · OK clica na engrenagem ⚙"
+                    overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o MOUSE · setas movem · OK clica"
+                    else -> if (isOkRu) "OK.RU · AZUL liga MOUSE para acessar ⚙ Qualidade" else "Tela limpa · AZUL liga MOUSE para clicar no X/controles"
                 },
                 color = Color.White,
                 fontSize = 14.sp,
