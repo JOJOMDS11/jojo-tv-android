@@ -88,6 +88,7 @@ import com.jojo.tv.data.hasEndedAt
 import com.jojo.tv.data.isOnAirOrToday
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
+import com.jojo.tv.data.LegendaryMatch
 import com.jojo.tv.data.LibraryVideoSource
 import com.jojo.tv.data.LibraryRepository
 import com.jojo.tv.data.NetworkApi
@@ -183,16 +184,20 @@ fun JojoTvApp() {
     var onlyPpv by remember { mutableStateOf(false) }
     var companyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var companyLoading by remember { mutableStateOf(false) }
-    var exploreCompany by remember { mutableStateOf("TODAS") }
-    var exploreCompanyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
-    var exploreCompanyLoading by remember { mutableStateOf(false) }
+    var legendaryMatches by remember { mutableStateOf<List<LegendaryMatch>>(emptyList()) }
+    var legendaryEvents by remember { mutableStateOf<Map<String, LibraryEvent>>(emptyMap()) }
+    var legendaryLoading by remember { mutableStateOf(false) }
+    var legendaryProgress by remember { mutableStateOf("") }
+    var legendaryError by remember { mutableStateOf("") }
+    var legendaryRefreshKey by remember { mutableStateOf(0) }
+    var legendaryLoadedToken by remember { mutableStateOf("") }
+    var legendaryLoadedRefreshKey by remember { mutableStateOf(-1) }
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedSourceSelection by remember { mutableStateOf<PendingSourceSelection?>(null) }
     var selectedScheduleEvent by remember { mutableStateOf<ScheduledLiveEvent?>(null) }
     var scheduleLookupEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var scheduleLookupLoading by remember { mutableStateOf(false) }
-    var communitySearchQuery by remember { mutableStateOf("") }
     var selectedProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var checkoutUrl by remember { mutableStateOf("") }
     var busyMessage by remember { mutableStateOf("") }
@@ -521,6 +526,27 @@ fun JojoTvApp() {
         busyMessage = ""
     }
 
+    fun playLegendary(match: LegendaryMatch, event: LibraryEvent?) {
+        val playableEvent = event ?: LibraryEvent(
+            id = match.eventId.ifBlank { match.id },
+            company = match.company.uppercase(),
+            title = match.title,
+            date = match.date,
+            year = match.date.take(4).toIntOrNull() ?: 0,
+            thumbnail = match.photoUrl,
+            description = match.label,
+            durationSeconds = 0.0,
+        )
+        when {
+            match.videoMatch != null -> playEvent(playableEvent, match.videoMatch, match.label)
+            match.videoShow != null -> playEvent(playableEvent, match.videoShow, "${match.label} · show completo")
+            event != null && event.availableVideoSources().isNotEmpty() ->
+                requestFightSources(event, FightCardMatch(title = match.label, participants = match.label, id = match.id))
+            event != null -> selectedEvent = event
+            else -> busyMessage = "Esta luta lendária não tem uma fonte de vídeo ou show vinculado no acervo."
+        }
+    }
+
     fun openOfficialPage(url: String) {
         val safe = runCatching { java.net.URI(url) }.getOrNull()
         if (safe?.scheme != "https" || safe?.host.isNullOrBlank() || safe?.userInfo != null) {
@@ -847,61 +873,69 @@ fun JojoTvApp() {
         }
     }
 
-    LaunchedEffect(destination, exploreCompany, catalogRevision) {
-        if (destination != Destination.EXPLORE) {
-            exploreCompanyEvents = emptyList()
-            exploreCompanyLoading = false
+    LaunchedEffect(destination, deviceToken, legendaryRefreshKey) {
+        if (destination != Destination.EXPLORE) return@LaunchedEffect
+        val token = deviceToken
+        if (token.isNullOrBlank()) {
+            legendaryMatches = emptyList()
+            legendaryEvents = emptyMap()
+            legendaryError = "Conecte esta TV à sua conta JOJO Library para abrir as lutas lendárias."
+            legendaryLoading = false
+            return@LaunchedEffect
+        }
+        if (legendaryLoadedToken == token && legendaryLoadedRefreshKey == legendaryRefreshKey) {
             return@LaunchedEffect
         }
 
-        exploreCompanyLoading = true
-        val indexedFights = linkedMapOf<String, LibraryEvent>()
-        val problems = mutableListOf<String>()
+        legendaryLoading = true
+        legendaryError = ""
+        legendaryProgress = "Consultando as notas WON e CAGEMATCH no Oracle…"
         try {
-            if (exploreCompany == "TODAS") {
-                // O índice rápido da Home é recente. Para o Explorar, percorremos os
-                // catálogos históricos de todas as companhias e guardamos só eventos com card.
-                libraryEvents.filter { it.fightCard.isNotEmpty() }.forEach { event ->
-                    indexedFights["${event.company}|${event.id}"] = event
-                }
-                exploreCompanyEvents = indexedFights.values.toList()
+            val rows = repository.loadLegendaryMatches(token).shuffled()
+            legendaryMatches = rows
+            legendaryEvents = emptyMap()
 
-                for (company in CatalogCompanies) {
-                    try {
-                        val rows = repository.loadCompany(company.lowercase())
-                        rows.asSequence()
-                            .filter { it.fightCard.isNotEmpty() }
-                            .forEach { event ->
-                                indexedFights.putIfAbsent("${event.company}|${event.id}", event)
-                            }
-                        // Publica os resultados progressivamente sem manter os catálogos completos na RAM.
-                        exploreCompanyEvents = indexedFights.values.toList()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        problems += company
-                    }
-                }
-                if (problems.isNotEmpty()) {
-                    contentError = "Explorar carregado parcialmente. Catálogos indisponíveis: ${problems.joinToString(", ")}."
-                }
-            } else {
-                exploreCompanyEvents = libraryEvents.filter {
-                    it.company.equals(exploreCompany, true) && it.fightCard.isNotEmpty()
-                }
+            val resolved = linkedMapOf<String, LibraryEvent>()
+            val failures = mutableListOf<String>()
+            val byCompany = rows
+                .filter { it.videoMatch == null && it.videoShow == null }
+                .mapNotNull { match -> legendaryCatalogCompany(match)?.let { it to match } }
+                .groupBy({ it.first }, { it.second })
+
+            for ((company, matches) in byCompany) {
+                legendaryProgress = "Localizando shows com vídeo · ${company.uppercase()}…"
                 try {
-                    val rows = repository.loadCompany(exploreCompany.lowercase())
-                    if (rows.isNotEmpty()) {
-                        exploreCompanyEvents = rows.filter { it.fightCard.isNotEmpty() }
+                    val catalogue = repository.loadCompany(company)
+                    for (match in matches) {
+                        resolveLegendaryEvent(match, catalogue)?.let { resolved[match.id] = it }
                     }
+                    legendaryEvents = resolved.toMap()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (error: Exception) {
-                    contentError = "Catálogo de $exploreCompany indisponível; mostrando os cards já carregados. ${error.message.orEmpty()}"
+                } catch (_: Exception) {
+                    failures += company.uppercase()
                 }
             }
+
+            legendaryLoadedToken = token
+            legendaryLoadedRefreshKey = legendaryRefreshKey
+            legendaryProgress = if (failures.isEmpty()) {
+                "${rows.size} registros da curadoria · fontes dos shows verificadas"
+            } else {
+                "Catálogos indisponíveis: ${failures.joinToString(", ")}"
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: ApiException) {
+            legendaryError = when (error.status) {
+                401 -> "A sessão JOJO desta TV expirou. Conecte-a novamente."
+                404, 405 -> "O backend ainda precisa instalar a rota /api/tv/legendary."
+                else -> error.message ?: "Não foi possível consultar as lutas lendárias."
+            }
+        } catch (error: Exception) {
+            legendaryError = error.message ?: "Não foi possível carregar as lutas lendárias."
         } finally {
-            exploreCompanyLoading = false
+            legendaryLoading = false
         }
     }
 
@@ -1080,30 +1114,21 @@ fun JojoTvApp() {
                     onOpenWatch = { destination = Destination.WATCH },
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
-                Destination.EXPLORE -> {
-                    // Explorar usa apenas o índice rápido e, quando o usuário escolhe uma empresa,
-                    // carrega só o catálogo dessa companhia. Nunca concatena os 10 catálogos de uma vez.
-                    val exploreEvents = (libraryEvents.toList() + exploreCompanyEvents)
-                        .distinctBy { "${it.company}|${it.id}" }
-                    val exploreProducts = remember(ownedProducts.size, ppvProducts.size, catalogRevision) {
-                        (ownedProducts.toList() + ppvProducts.toList()).distinctBy { it.eventId.ifBlank { it.id } }
-                    }
-                    CommunityScreen(
-                        events = exploreEvents,
-                        products = exploreProducts,
-                        withCard = ::eventWithPpvCard,
-                        loading = publicRefreshing || libraryEvents.isEmpty() || exploreCompanyLoading,
-                        catalogRevision = catalogRevision,
-                        selectedCompany = exploreCompany,
-                        onSelectCompany = { exploreCompany = it; if (it == "TODAS") communitySearchQuery = "" },
-                        searchQuery = communitySearchQuery,
-                        onSearch = { communitySearchQuery = it },
-                        onPlayFight = ::requestFightSources,
-                        onOpenEvent = { selectedEvent = eventWithPpvCard(it) },
-                        refreshing = publicRefreshing || exploreCompanyLoading,
-                        onRefresh = ::refreshPublicContent,
-                    )
-                }
+                Destination.EXPLORE -> LegendaryScreen(
+                    matches = legendaryMatches,
+                    eventsByMatch = legendaryEvents,
+                    connected = !deviceToken.isNullOrBlank(),
+                    loading = legendaryLoading,
+                    progress = legendaryProgress,
+                    error = legendaryError,
+                    onRefresh = {
+                        legendaryRefreshKey += 1
+                        legendaryLoadedToken = ""
+                        legendaryLoadedRefreshKey = -1
+                    },
+                    onPlay = { match -> playLegendary(match, legendaryEvents[match.id]) },
+                    onOpenEvent = { event -> selectedEvent = eventWithPpvCard(event) },
+                )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
                     connected = !deviceToken.isNullOrBlank(),
@@ -1655,6 +1680,54 @@ private fun NewsScreen(
 }
 
 /** Uma luta do Explorar: o evento, a luta, os lutadores e se ela tem fonte própria (luta solo). */
+private fun legendaryCatalogCompany(match: LegendaryMatch): String? {
+    val fromEventId = match.eventId.substringBefore('|').trim().lowercase()
+    val raw = if (CatalogCompanies.any { it.equals(fromEventId, true) }) {
+        fromEventId
+    } else {
+        match.company.substringBefore('/').trim().lowercase()
+    }
+    return when (raw) {
+        "wwf", "world wrestling entertainment" -> "wwe"
+        "new japan pro wrestling" -> "njpw"
+        "ring of honor" -> "roh"
+        "impact wrestling" -> "tna"
+        "world wonder ring stardom" -> "stardom"
+        "all elite wrestling" -> "aew"
+        else -> raw.takeIf { code -> CatalogCompanies.any { it.equals(code, true) } }
+    }
+}
+
+private fun normalizeLegendaryEventTitle(value: String): String =
+    normalizeArtworkTitle(
+        value.replace(Regex("\\b(?:19|20)\\d{2}\\b"), " ")
+            .replace(Regex("^(?:WWE|WWF|NJPW|AEW|TNA|ROH|NXT|WCW|ECW|STARDOM)[:\\s-]+", RegexOption.IGNORE_CASE), "")
+    )
+
+private fun resolveLegendaryEvent(match: LegendaryMatch, catalogue: List<LibraryEvent>): LibraryEvent? {
+    val rawId = match.eventId.trim()
+    if (rawId.isNotBlank()) {
+        val idPart = rawId.substringAfter('|', rawId)
+        val exactId = catalogue.filter { event ->
+            event.id.equals(rawId, true) ||
+                event.id.equals(idPart, true) ||
+                "${event.company.lowercase()}|${event.id}".equals(rawId, true)
+        }
+        if (exactId.size == 1) return exactId.single()
+    }
+
+    val sameDate = catalogue.filter { it.date.take(10) == match.date }
+    val target = normalizeLegendaryEventTitle(match.title)
+    if (target.isBlank()) return null
+    val exact = sameDate.filter { normalizeLegendaryEventTitle(it.title) == target }
+    if (exact.size == 1) return exact.single()
+    val related = sameDate.filter {
+        val title = normalizeLegendaryEventTitle(it.title)
+        title.length >= 5 && target.length >= 5 && (title.contains(target) || target.contains(title))
+    }
+    return related.singleOrNull()
+}
+
 private data class FightRef(
     val event: LibraryEvent,
     val match: FightCardMatch,
@@ -1766,13 +1839,12 @@ private fun CommunityScreen(
 ) {
     var selectedShow by remember(selectedCompany) { mutableStateOf("TODAS") }
     var selectedYear by remember(selectedCompany) { mutableStateOf(0) }
-    // No Explorar, card histórico também é relevante sem gravação vinculada.
-    var onlyVideo by remember { mutableStateOf(false) }
+    var onlyVideo by remember { mutableStateOf(true) }
     var oldestFirst by remember { mutableStateOf(false) }
     var pageIndex by remember { mutableStateOf(0) }
 
     // Indexa os cards, mas carrega apenas o catálogo da companhia escolhida.
-    val indexKey = "${selectedCompany}|${events.hashCode()}|${products.size}|${catalogRevision}"
+    val indexKey = "${selectedCompany}|${events.size}|${products.size}|${catalogRevision}"
     val index by produceState(ExploreIndex(), indexKey) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(events, products, withCard) }
     }
@@ -1909,7 +1981,7 @@ private fun CommunityScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("EXPLORAR", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "Lutas históricas e lendárias dos cards da Biblioteca · filtros por companhia, programa, ano e vídeo",
+                        "Lutas dos cards da Biblioteca · filtros por companhia, programa, ano e vídeo",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
