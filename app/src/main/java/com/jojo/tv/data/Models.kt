@@ -254,4 +254,8 @@ data class LegendaryMatch(
     val externalOnly: Boolean = false,
     /** Quando a luta/vídeo foi adicionada ao acervo (backend ou, na falta dele, a 1ª vez que a TV a viu). */
     val addedAtMillis: Long = 0L,
+    /** Luta individual vinda de /api/tv/matches: vale mesmo sem nota WON/CAGEMATCH. */
+    val individual: Boolean = false,
+    /** Segundo em que a luta começa quando usa o vídeo de um evento inteiro. */
+    val startSec: Int = 0,
 )

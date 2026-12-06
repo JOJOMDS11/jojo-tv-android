@@ -83,6 +83,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.jojo.tv.data.AppUpdate
 import com.jojo.tv.data.AppUpdater
 import com.jojo.tv.data.FightCardMatch
+import com.jojo.tv.data.Match
+import com.jojo.tv.data.toFightCardMatch
 import com.jojo.tv.data.LegendarySeenStore
 import com.jojo.tv.data.eventDayKey
 import com.jojo.tv.data.hasStartedAt
@@ -263,6 +265,7 @@ fun JojoTvApp() {
     var accountMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var individualMatches by remember { mutableStateOf<List<Match>>(emptyList()) }
     var newStoreCount by remember { mutableStateOf(0) }
     var playbackBusy by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -375,7 +378,7 @@ fun JojoTvApp() {
         (ownedProducts.toList() + ppvProducts.toList()).groupBy { it.company.lowercase(Locale.ROOT) }
     }
 
-    fun eventWithPpvCard(event: LibraryEvent): LibraryEvent {
+    fun basePpvCard(event: LibraryEvent): LibraryEvent {
         if (event.fightCard.isNotEmpty()) return event
         val matchingProduct = ppvCardCandidates[event.company.lowercase(Locale.ROOT)].orEmpty().firstOrNull { product ->
             if (!product.company.equals(event.company, true)) return@firstOrNull false
@@ -390,6 +393,17 @@ fun JojoTvApp() {
         }
         val card = matchingProduct?.fightCard.orEmpty()
         return if (card.isEmpty()) event else event.copy(fightCard = card)
+    }
+
+    // Lutas individuais vinculadas ao evento (eventId) também aparecem dentro dos detalhes dele.
+    fun eventWithPpvCard(event: LibraryEvent): LibraryEvent {
+        val base = basePpvCard(event)
+        val linked = individualMatches.filter { it.eventId.isNotBlank() && it.eventId.equals(event.id, true) }
+        if (linked.isEmpty()) return base
+        val known = base.fightCard.map { it.id.ifBlank { it.title } }.toSet()
+        val extra = linked.sortedBy { it.matchOrder }.map { it.toFightCardMatch() }
+            .filter { (it.id.ifBlank { it.title }) !in known }
+        return if (extra.isEmpty()) base else base.copy(fightCard = base.fightCard + extra)
     }
 
     fun productWithCover(product: PpvProduct): PpvProduct {
@@ -539,7 +553,7 @@ fun JojoTvApp() {
         }
     }
 
-    fun playEvent(event: LibraryEvent, source: LibraryVideoSource? = null, playbackTitle: String = event.title) {
+    fun playEvent(event: LibraryEvent, source: LibraryVideoSource? = null, playbackTitle: String = event.title, startMillis: Long = 0L) {
         val sources = event.availableVideoSources()
         if (source == null && sources.size > 1) {
             selectedEvent = null
@@ -568,7 +582,8 @@ fun JojoTvApp() {
             url = chosen.url,
             allowedHosts = chosen.allowedHosts,
             eventId = event.id,
-            startPositionMillis = savedPosition,
+            // Luta dentro de um show: começa no ponto da luta (startSec), não onde o show foi parado.
+            startPositionMillis = if (startMillis > 0L) startMillis else savedPosition,
         )
         selectedEvent = null
         selectedSourceSelection = null
@@ -590,7 +605,11 @@ fun JojoTvApp() {
         )
         when {
             match.videoMatch != null -> playEvent(playableEvent, match.videoMatch, match.label)
-            match.videoShow != null -> playEvent(playableEvent, match.videoShow, "${match.label} · show completo")
+            match.videoShow != null -> playEvent(
+                playableEvent, match.videoShow,
+                if (match.startSec > 0) match.label else "${match.label} · show completo",
+                startMillis = match.startSec * 1000L,
+            )
             event != null && event.availableVideoSources().isNotEmpty() ->
                 requestFightSources(event, FightCardMatch(title = match.label, participants = match.label, id = match.id))
             event != null -> selectedEvent = event
@@ -938,7 +957,9 @@ fun JojoTvApp() {
             val lightToken = deviceToken
             if (lightToken.isNullOrBlank() || legendaryMatches.isNotEmpty()) return@LaunchedEffect
             try {
-                legendaryMatches = repository.loadLegendaryMatches(lightToken).sortedWith(
+                val loadedLight = repository.loadLegendaryWithIndividual(lightToken)
+                individualMatches = loadedLight.second
+                legendaryMatches = loadedLight.first.sortedWith(
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
                         .thenByDescending { it.date }
                         .thenBy { it.label }
@@ -964,7 +985,9 @@ fun JojoTvApp() {
         legendaryError = ""
         legendaryProgress = "Consultando as notas WON e CAGEMATCH no Oracle…"
         try {
-            val rows = repository.loadLegendaryMatches(token)
+            val loadedAll = repository.loadLegendaryWithIndividual(token)
+            individualMatches = loadedAll.second
+            val rows = loadedAll.first
                 .sortedWith(
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
                         .thenByDescending { it.date }

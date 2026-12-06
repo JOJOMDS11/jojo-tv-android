@@ -51,6 +51,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.jojo.tv.data.PlaybackGrant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /**
  * Ponte entre as teclas do controle remoto e o player. A MainActivity recebe a tecla ANTES de qualquer view
@@ -396,6 +398,34 @@ private const val TRANSPORT_JS = """
 })(__CMD__, __ARG__);
 """
 
+/** Procura o botão de play (ou o próprio vídeo) e devolve "x,y,larguraViewport,alturaViewport" em px CSS. */
+private const val FIND_PLAY_JS = """
+(function () {
+  var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+  var center = function (el) {
+    var r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return null;
+    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x > vw || y > vh) return null;
+    return Math.round(x) + ',' + Math.round(y) + ',' + vw + ',' + vh;
+  };
+  var sels = ['[class*="html5-vpl_play"]', '[class*="vid-card_play"]', '[class*="big-play"]', '[class*="bigPlay"]',
+    '[class*="play-button"]', '[class*="playButton"]', '[class*="play_btn"]', '[class*="play-btn"]',
+    'button[aria-label*="lay"]', '[role="button"][class*="play"]', 'button[class*="play"]', '[title*="lay"]'];
+  for (var i = 0; i < sels.length; i++) {
+    var els = document.querySelectorAll(sels[i]);
+    for (var j = 0; j < els.length; j++) { var c = center(els[j]); if (c) return c; }
+  }
+  var v = document.querySelector('video');
+  if (v) { var cv = center(v); if (cv) return cv; }
+  return '';
+})()
+"""
+
+private suspend fun WebView.evalString(script: String): String = suspendCancellableCoroutine { cont ->
+    evaluateJavascript(script) { raw -> if (cont.isActive) cont.resume(raw?.trim('"').orEmpty()) }
+}
+
 private fun transportScript(cmd: String, arg: Int = 0): String =
     TRANSPORT_JS.replace("__CMD__", "'" + cmd + "'").replace("__ARG__", arg.toString())
 
@@ -593,7 +623,11 @@ fun PlayerScreen(
                                 val total = parts.getOrNull(2)?.toIntOrNull() ?: 0
                                 (if (command.second < 0) "⏪ " else "⏩ ") + at + if (total > 0) " / " + formatClock(total) else ""
                             }
-                            result == "none" -> "Nenhum vídeo para controlar nesta página"
+                            result == "none" -> {
+                                // Ainda não há <video> na página: o OK vira um toque no centro do player para iniciá-lo.
+                                webRootHolder[0]?.let { r -> tapWebView(web, r.width / 2f, r.height / 2f) }
+                                "Iniciando o vídeo…"
+                            }
                             else -> ""
                         }
                         if (text.isNotBlank()) transportToast = (transportToast.first + 1) to text
@@ -664,21 +698,26 @@ fun PlayerScreen(
         delay(1800)
         transportToast = transportToast.first to ""
     }
-    // Início automático: se depois de carregar a página nada está tocando, tenta play no <video> da página e,
-    // se continuar mudo, dá um toque real no centro do player (iframes de outro domínio não aceitam script).
+    // Início automático (OK.ru, Dailymotion, páginas JOJO): se nada toca depois de carregar, tenta play no <video>,
+    // depois toca no botão de play que a página mostra (ou no centro). Para sozinho assim que o vídeo estiver tocando.
     LaunchedEffect(grant.url, pageLoading) {
         if (grant.type != "iframe" || isBilibili || pageLoading) return@LaunchedEffect
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@LaunchedEffect
-        repeat(3) { attempt ->
-            delay(if (attempt == 0) 3500L else 5000L)
-            if (audio.isMusicActive) return@LaunchedEffect
+        repeat(5) { attempt ->
+            delay(if (attempt == 0) 3500L else 4500L)
             val web = webHolder[0] ?: return@LaunchedEffect
             val root = webRootHolder[0] ?: return@LaunchedEffect
+            if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
             if (pointerMode || webFullscreen || root.width <= 0 || root.height <= 0) return@LaunchedEffect
-            web.evaluateJavascript(transportScript("play"), null)
+            web.evalString(transportScript("play"))
             delay(900)
-            if (audio.isMusicActive) return@LaunchedEffect
-            tapWebView(web, root.width / 2f, root.height / 2f)
+            if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
+            val spot = web.evalString(FIND_PLAY_JS).split(',').mapNotNull { it.toFloatOrNull() }
+            if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
+                tapWebView(web, spot[0] / spot[2] * web.width, spot[1] / spot[3] * web.height)
+            } else {
+                tapWebView(web, root.width / 2f, root.height / 2f)
+            }
         }
     }
     LaunchedEffect(overlaysVisible) {

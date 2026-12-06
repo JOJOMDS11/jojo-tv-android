@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.jojo.tv.data.BilibiliLinks
 import kotlinx.coroutines.delay
+import java.io.ByteArrayInputStream
 
 /**
  * Layout de computador: o site mobile do Bilibili é feito para toque e esconde o player atrás de "abrir no app".
@@ -40,6 +42,42 @@ import kotlinx.coroutines.delay
  */
 private const val BILIBILI_TV_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+/** Redes de anúncio/rastreamento de terceiros: a requisição é descartada (a página segue funcionando sem elas). */
+private fun isAdHost(host: String): Boolean {
+    if (host.isBlank()) return false
+    val blocked = listOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google", "adnxs.com",
+        "taboola.com", "outbrain.com", "criteo.", "pubmatic.com", "rubiconproject.com", "amazon-adsystem.com",
+        "moatads.com", "adsrvr.org", "casalemedia.com", "mgid.com", "popads", "propellerads", "exoclick",
+    )
+    return blocked.any { host.contains(it) } || host.startsWith("ads.") || host.contains(".ads.") || host.startsWith("adserver")
+}
+
+/** Limpeza visual: esconde faixas de anúncio/“baixe o app” e clica em “Pular” quando aparece. Melhor esforço. */
+private const val AD_CLEANUP_JS = """
+(function () {
+  if (window.__jojoAdClean) return;
+  window.__jojoAdClean = true;
+  var css = 'ins.adsbygoogle,[id^="google_ads"],[class*="adsbygoogle"],[class*="ad-banner"],[class*="adBanner"],[class*="ad_banner"],' +
+    '[class*="ad-slot"],[class*="adslot"],[class*="advert"],[id*="advert"],[class*="sponsor"],[class*="app-download"],' +
+    '[class*="download-app"],[class*="open-app"],[class*="openApp"],[class*="app-banner"],[class*="appBanner"],' +
+    'iframe[src*="doubleclick"],iframe[src*="googlesyndication"]{display:none!important}';
+  var st = document.createElement('style');
+  st.textContent = css;
+  (document.head || document.documentElement).appendChild(st);
+  var skip = /^(skip|skip ad|skip ads|pular|pular anuncio|pular anúncio)$/i;
+  setInterval(function () {
+    try {
+      var nodes = document.querySelectorAll('[class*="skip"],[class*="Skip"],[id*="skip"]');
+      for (var i = 0; i < nodes.length; i++) {
+        var t = (nodes[i].textContent || '').trim();
+        if (t.length < 24 && skip.test(t) && nodes[i].offsetParent !== null) nodes[i].click();
+      }
+    } catch (e) {}
+  }, 1500);
+})();
+"""
 
 /**
  * Abre a PÁGINA do vídeo no Bilibili dentro do app, como um navegador. O app não extrai links de vídeo,
@@ -122,6 +160,16 @@ fun BilibiliScreen(url: String, title: String, onExit: () -> Unit) {
                 web.webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
                         errorMessage = ""
+                    }
+
+                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                        view?.evaluateJavascript(AD_CLEANUP_JS, null)
+                    }
+
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        val host = request?.url?.host?.lowercase().orEmpty()
+                        return if (isAdHost(host)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        else super.shouldInterceptRequest(view, request)
                     }
 
                     // true = bloqueia. A navegação principal só pode ficar no bilibili.tv (sem apps, intents ou outros sites).

@@ -127,7 +127,7 @@ fun filterLegendaryRows(
 ): List<LegendaryMatch> = rows.filter { row ->
     val won = (row.stars ?: 0.0) >= 4.5
     val cage = (row.cage ?: 0.0) >= 8.0
-    val passesRating = won || cage
+    val passesRating = row.individual || won || cage
     val passesSource = when (source) {
         "WON" -> won
         "CAGEMATCH" -> cage

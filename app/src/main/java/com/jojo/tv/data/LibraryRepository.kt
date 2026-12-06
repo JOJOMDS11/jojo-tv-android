@@ -719,6 +719,99 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             .filter { (it.stars ?: 0.0) >= 4.5 || (it.cage ?: 0.0) >= 8.0 }
     }
 
+    /**
+     * Lutas individuais cadastradas na JOJO Library (vídeo próprio ou trecho de um evento).
+     * Rota esperada: GET /api/tv/matches (ainda não existe no backend; sem ela a lista vem vazia, sem erro).
+     */
+    suspend fun loadIndividualMatches(deviceToken: String): List<Match> {
+        if (deviceToken.isBlank()) return emptyList()
+        val root = try {
+            api.get("${NetworkApi.PPV_API}/api/tv/matches", deviceToken, timeoutSeconds = 25)
+        } catch (error: ApiException) {
+            if (error.status == 401 || error.status == 403) throw error
+            return emptyList()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return parseMatchRows(root.optJSONArray("matches") ?: root.optJSONArray("rows"))
+    }
+
+    /** Lendárias (com nota) + lutas individuais, por id estável. */
+    suspend fun loadLegendaryWithIndividual(deviceToken: String): Pair<List<LegendaryMatch>, List<Match>> {
+        val rated = loadLegendaryMatches(deviceToken)
+        val individual = loadIndividualMatches(deviceToken)
+        val byId = LinkedHashMap<String, LegendaryMatch>()
+        rated.forEach { byId[it.id] = it }
+        individual.forEach { match ->
+            val bridged = match.toLegendaryMatch()
+            val existing = byId[bridged.id]
+            byId[bridged.id] = if (existing == null) bridged else existing.copy(
+                videoMatch = existing.videoMatch ?: bridged.videoMatch,
+                videoShow = existing.videoShow ?: bridged.videoShow,
+                eventId = existing.eventId.ifBlank { bridged.eventId },
+                individual = true,
+                startSec = bridged.startSec,
+                addedAtMillis = maxOf(existing.addedAtMillis, bridged.addedAtMillis),
+            )
+        }
+        return byId.values.toList() to individual
+    }
+
+    private fun parseMatchRows(rows: org.json.JSONArray?): List<Match> {
+        if (rows == null) return emptyList()
+        val output = ArrayList<Match>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val rawParticipants = row.opt("participants")
+            val participants: List<String> = when (rawParticipants) {
+                is org.json.JSONArray -> buildList {
+                    for (j in 0 until rawParticipants.length()) participantsText(rawParticipants.opt(j), nested = true).takeIf(String::isNotBlank)?.let(::add)
+                }
+                is String -> rawParticipants.split(Regex("\\s+(?:vs\\.?|v\\.?)\\s+", RegexOption.IGNORE_CASE)).map(String::trim).filter(String::isNotBlank)
+                else -> emptyList()
+            }
+            val title = cleanString(row, "title").ifBlank { participants.joinToString(" vs ") }
+            if (title.isBlank()) continue
+            val company = cleanString(row, "company")
+            val date = cleanString(row, "date")
+            val eventId = firstNonBlank(row, "eventId", "event_id")
+            val order = row.optInt("matchOrder", row.optInt("match_order", row.optInt("order", 0)))
+            val sourceRows = row.optJSONArray("sources")
+            val sources = parseVideoSources(sourceRows)
+            val firstSource = sourceRows?.optJSONObject(0)
+            val startSec = firstSource?.optInt("startSec", firstSource.optInt("start_sec", 0))
+                ?: row.optInt("startSec", row.optInt("start_sec", 0))
+            val scope = (firstSource?.optString("scope").orEmpty() + row.optString("source_scope")).lowercase()
+            val stableId = cleanString(row, "id").ifBlank {
+                val seed = listOf(company, date, eventId, order.toString(), participants.joinToString("|").lowercase()).joinToString("#")
+                "match:" + java.security.MessageDigest.getInstance("SHA-1").digest(seed.toByteArray())
+                    .joinToString("") { "%02x".format(it) }.take(16)
+            }
+            output += Match(
+                id = stableId,
+                eventId = eventId,
+                title = title,
+                company = company,
+                date = date,
+                year = row.optInt("year", date.take(4).toIntOrNull() ?: 0),
+                thumbnail = httpsOnly(firstNonBlank(row, "thumbnail", "image", "photo_url", "photoUrl")),
+                description = cleanString(row, "description"),
+                matchOrder = order,
+                stipulation = cleanString(row, "stipulation"),
+                status = cleanString(row, "status"),
+                winner = cleanString(row, "winner"),
+                participants = participants,
+                sources = sources,
+                startSec = startSec,
+                eventSource = scope.contains("event") || startSec > 0,
+                addedAtMillis = parsePpvTimestamp(firstNonBlank(row, "added_at", "addedAt", "approved_at", "created_at", "updated_at")) ?: 0L,
+            )
+        }
+        return output
+    }
+
     private fun parseLegendaryRows(rows: org.json.JSONArray?): List<LegendaryMatch> {
         if (rows == null) return emptyList()
         return buildList {
@@ -945,7 +1038,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     val host = uri?.host?.lowercase().orEmpty()
                     val pathId = Regex("/video(?:embed)?/(\\d{8,20})").find(uri?.path.orEmpty())?.groupValues?.getOrNull(1).orEmpty()
                     val id = videoId.takeIf { it.matches(Regex("\\d{8,20}")) }.orEmpty().ifBlank { pathId }
-                    url = if (id.isNotBlank()) "https://ok.ru/videoembed/$id" else safe.takeIf {
+                    url = if (id.isNotBlank()) "https://ok.ru/videoembed/$id?autoplay=1" else safe.takeIf {
                         host in knownHosts.getValue("okru") && uri?.path?.startsWith("/video") == true
                     }.orEmpty()
                     allowedHosts = knownHosts.getValue("okru")
