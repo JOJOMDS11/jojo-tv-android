@@ -89,6 +89,7 @@ import com.jojo.tv.data.isOnAirOrToday
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
 import com.jojo.tv.data.LegendaryMatch
+import com.jojo.tv.data.filterLegendaryRows
 import com.jojo.tv.data.LibraryVideoSource
 import com.jojo.tv.data.LibraryRepository
 import com.jojo.tv.data.NetworkApi
@@ -1820,6 +1821,237 @@ private fun buildExploreIndex(
         wrestlers = display.entries.map { Triple(it.key, it.value, counts[it.key] ?: 0) }.sortedBy { it.second },
     )
 }
+
+@Composable
+private fun LegendaryScreen(
+    matches: List<LegendaryMatch>,
+    eventsByMatch: Map<String, LibraryEvent>,
+    connected: Boolean,
+    loading: Boolean,
+    progress: String,
+    error: String,
+    onRefresh: () -> Unit,
+    onPlay: (LegendaryMatch) -> Unit,
+    onOpenEvent: (LibraryEvent) -> Unit,
+) {
+    var selectedCompany by remember { mutableStateOf("TODAS") }
+    var selectedYear by remember { mutableStateOf(0) }
+    var selectedSource by remember { mutableStateOf("TODAS") }
+    var onlyVideo by remember { mutableStateOf(true) }
+    var pageIndex by remember { mutableStateOf(0) }
+
+    val companyOptions = remember(matches) {
+        (listOf("TODAS") + matches.map { it.company.uppercase(Locale.ROOT) }
+            .distinct().sorted()).distinct()
+    }
+    val yearOptions = remember(matches) {
+        matches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
+    }
+    val ratedMatches = remember(matches, selectedCompany, selectedYear, selectedSource) {
+        filterLegendaryRows(matches, selectedCompany.lowercase(Locale.ROOT).let {
+            if (it == "todas") "TODAS" else it
+        }, selectedYear, selectedSource)
+    }
+    val filteredMatches = remember(ratedMatches, eventsByMatch, onlyVideo) {
+        if (!onlyVideo) ratedMatches
+        else ratedMatches.filter { match ->
+            match.videoMatch != null || match.videoShow != null ||
+                eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true
+        }
+    }
+    val pageCount = maxOf(1, (filteredMatches.size + 5) / 6)
+    val safePage = pageIndex.coerceIn(0, pageCount - 1)
+    val visibleMatches = remember(filteredMatches, safePage) {
+        filteredMatches.drop(safePage * 6).take(6)
+    }
+
+    LaunchedEffect(selectedCompany, selectedYear, selectedSource, onlyVideo) {
+        pageIndex = 0
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("LUTAS LENDÁRIAS", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text(
+                        "Wrestling Observer Newsletter · Dave Meltzer e CAGEMATCH · curadoria da JOJO Library",
+                        color = Muted, fontSize = 13.sp,
+                    )
+                }
+                FocusAction(if (loading) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = onRefresh)
+            }
+        }
+
+        if (!connected) {
+            item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar a curadoria de lutas lendárias.") }
+        } else {
+            item {
+                androidx.tv.material3.Text("COMPANHIA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(companyOptions, key = { "legend-company-$it" }) { company ->
+                        FocusAction(
+                            company,
+                            selected = selectedCompany.equals(company, true),
+                            compact = true,
+                            onClick = { selectedCompany = company },
+                        )
+                    }
+                }
+            }
+            item {
+                androidx.tv.material3.Text("FONTE DA NOTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), key = { "legend-source-$it" }) { source ->
+                        FocusAction(
+                            source,
+                            selected = selectedSource == source,
+                            compact = true,
+                            onClick = { selectedSource = source },
+                        )
+                    }
+                }
+            }
+            if (yearOptions.isNotEmpty()) {
+                item {
+                    androidx.tv.material3.Text("ANO", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { FocusAction("TODOS", selected = selectedYear == 0, compact = true, onClick = { selectedYear = 0 }) }
+                        items(yearOptions, key = { "legend-year-$it" }) { year ->
+                            FocusAction(year.toString(), selected = selectedYear == year, compact = true, onClick = { selectedYear = year })
+                        }
+                    }
+                }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FocusAction(
+                        if (onlyVideo) "SOMENTE COM VÍDEO: SIM" else "SOMENTE COM VÍDEO: NÃO",
+                        selected = onlyVideo,
+                        compact = true,
+                        onClick = { onlyVideo = !onlyVideo },
+                    )
+                    androidx.tv.material3.Text(
+                        "${filteredMatches.size} lutas lendárias disponíveis · página ${safePage + 1}/$pageCount",
+                        color = Muted, fontSize = 12.sp,
+                    )
+                }
+            }
+            if (error.isNotBlank()) item { StatusLine(error) }
+            if (loading && matches.isEmpty()) {
+                item { EmptyRail(progress.ifBlank { "Carregando a curadoria de lutas lendárias…" }) }
+            } else if (filteredMatches.isEmpty()) {
+                item {
+                    EmptyRail(
+                        when {
+                            loading -> progress.ifBlank { "Verificando fontes de vídeo dos shows…" }
+                            onlyVideo -> "Nenhuma luta lendária com vídeo vinculado corresponde aos filtros. Desative SOMENTE COM VÍDEO para ver a curadoria completa."
+                            else -> "Nenhuma luta lendária corresponde aos filtros selecionados."
+                        }
+                    )
+                }
+            } else {
+                items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
+                    LegendaryFightRow(
+                        match = match,
+                        event = eventsByMatch[match.id],
+                        onPlay = { onPlay(match) },
+                        onOpenEvent = { event -> onOpenEvent(event) },
+                    )
+                }
+            }
+            if (filteredMatches.size > 6) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FocusAction("ANTERIORES 6", compact = true, onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) })
+                        FocusAction("PRÓXIMAS 6", primary = true, compact = true, onClick = { pageIndex = (safePage + 1).coerceAtMost(pageCount - 1) })
+                    }
+                }
+            }
+            if (loading && progress.isNotBlank()) item {
+                androidx.tv.material3.Text(progress, color = Muted, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendaryFightRow(
+    match: LegendaryMatch,
+    event: LibraryEvent?,
+    onPlay: () -> Unit,
+    onOpenEvent: (LibraryEvent) -> Unit,
+) {
+    val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
+    val hasIndividualVideo = match.videoMatch != null
+    val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
+    val dateLabel = runCatching {
+        val parts = match.date.split('-')
+        if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else match.date
+    }.getOrDefault(match.date)
+
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        RemoteCover(cover, "Imagem de ${match.title}", Modifier.width(176.dp).height(100.dp), match.company)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            androidx.tv.material3.Text(match.label, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            androidx.tv.material3.Text(
+                "${match.company.uppercase(Locale.ROOT)} · $dateLabel",
+                color = Cyan, fontSize = 12.sp,
+            )
+            androidx.tv.material3.Text(match.title, color = Muted, fontSize = 12.sp, maxLines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.tv.material3.Text(
+                    match.stars?.let { "WON ${formatLegendaryScore(it)}★" } ?: "WON · sem nota",
+                    color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                androidx.tv.material3.Text(
+                    match.cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" } ?: "CAGEMATCH · sem nota",
+                    color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                if (match.cageVotes > 0) androidx.tv.material3.Text("${match.cageVotes} votos", color = Muted, fontSize = 10.sp)
+            }
+            androidx.tv.material3.Text(
+                when {
+                    hasIndividualVideo -> "Vídeo individual da luta"
+                    hasShowVideo -> "Reprodução disponível pelo show completo"
+                    else -> "Sem vídeo vinculado"
+                },
+                color = if (hasIndividualVideo) Gold else Muted,
+                fontSize = 11.sp,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (hasIndividualVideo || hasShowVideo) {
+                FocusAction(
+                    if (hasIndividualVideo) "ASSISTIR LUTA" else "VER NO SHOW",
+                    primary = true,
+                    compact = true,
+                    onClick = onPlay,
+                )
+            }
+            if (event != null) FocusAction("VER SHOW", compact = true, onClick = { onOpenEvent(event) })
+        }
+    }
+}
+
+private fun formatLegendaryScore(value: Double): String =
+    String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
 
 @Composable
 private fun CommunityScreen(
