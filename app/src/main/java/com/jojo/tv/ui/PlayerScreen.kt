@@ -564,7 +564,7 @@ private const val BILIBILI_NAV_JS = """
   }
 
   function focusables() {
-    var selector = 'button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="slider"],[tabindex],[aria-label],[title],[class*="ctrl-btn"],[class*="control-btn"],[class*="progress"],[class*="quality"],[class*="volume"],[class*="fullscreen"],[class*="setting"]';
+    var selector = 'button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="slider"],[tabindex],[aria-label],[title],[class*="ctrl-btn"],[class*="ctrl-play"],[class*="ctrl-pause"],[class*="control-btn"],[class*="progress"],[class*="quality"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="danmaku"]';
     var out = [], seen = [];
     roots().forEach(function (root) {
       if (!root.querySelectorAll) return;
@@ -573,7 +573,7 @@ private const val BILIBILI_NAV_JS = """
         var el = nodes[i];
         if (seen.indexOf(el) >= 0 || !visible(el)) continue;
         var semantic = el.matches('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="slider"],[tabindex],[aria-label],[title]');
-        var customControl = /(ctrl-btn|control-btn|progress|seek|quality|volume|fullscreen|full-screen|setting)/i.test(cls(el));
+        var customControl = /(ctrl-btn|ctrl-play|ctrl-pause|control-btn|progress|seek|quality|volume|fullscreen|full-screen|setting|subtitle|danmaku)/i.test(cls(el));
         if (!semantic && !customControl) continue;
         if (el.tagName === 'BODY' || el.tagName === 'HTML' || el.tagName === 'VIDEO') continue;
         seen.push(el);
@@ -616,6 +616,13 @@ private const val BILIBILI_NAV_JS = """
     } catch (_) {}
   }
 
+  function focused() {
+    if (S.active && S.active.isConnected) return S.active;
+    var active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    return active && active !== document.body && active !== document.documentElement ? active : null;
+  }
+
   function chooseInitial() {
     var list = focusables(), progress = list.filter(seekTarget);
     if (progress.length) {
@@ -628,7 +635,8 @@ private const val BILIBILI_NAV_JS = """
   function move(delta) {
     var list = focusables();
     if (!list.length) return 'none';
-    var current = S.active ? list.indexOf(S.active) : -1;
+    var active = focused();
+    var current = active ? list.indexOf(active) : -1;
     var index = current < 0 ? (delta > 0 ? 0 : list.length - 1) : (current + delta + list.length) % list.length;
     return 'focus:' + focusItem(list[index]);
   }
@@ -645,10 +653,10 @@ private const val BILIBILI_NAV_JS = """
   }
   if (cmd === 'next') return move(1);
   if (cmd === 'prev') return move(-1);
-  if (cmd === 'kind') return seekTarget(S.active) ? 'slider' : (S.active ? 'control' : 'none');
+  if (cmd === 'kind') { var current = focused(); return seekTarget(current) ? 'slider' : (current ? 'control' : 'none'); }
   if (cmd === 'activate') {
-    var active = S.active;
-    if (!active || !active.isConnected) return 'none';
+    var active = focused();
+    if (!active) return 'none';
     if (seekTarget(active)) return 'slider';
     try { active.click(); return 'activated:' + label(active); } catch (_) { return 'none'; }
   }
