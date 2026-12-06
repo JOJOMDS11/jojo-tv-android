@@ -88,6 +88,8 @@ import com.jojo.tv.data.hasEndedAt
 import com.jojo.tv.data.isOnAirOrToday
 import com.jojo.tv.data.ApiException
 import com.jojo.tv.data.LibraryEvent
+import com.jojo.tv.data.LegendaryMatch
+import com.jojo.tv.data.filterLegendaryRows
 import com.jojo.tv.data.LibraryVideoSource
 import com.jojo.tv.data.LibraryRepository
 import com.jojo.tv.data.NetworkApi
@@ -183,16 +185,20 @@ fun JojoTvApp() {
     var onlyPpv by remember { mutableStateOf(false) }
     var companyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var companyLoading by remember { mutableStateOf(false) }
-    var exploreCompany by remember { mutableStateOf("TODAS") }
-    var exploreCompanyEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
-    var exploreCompanyLoading by remember { mutableStateOf(false) }
+    var legendaryMatches by remember { mutableStateOf<List<LegendaryMatch>>(emptyList()) }
+    var legendaryEvents by remember { mutableStateOf<Map<String, LibraryEvent>>(emptyMap()) }
+    var legendaryLoading by remember { mutableStateOf(false) }
+    var legendaryProgress by remember { mutableStateOf("") }
+    var legendaryError by remember { mutableStateOf("") }
+    var legendaryRefreshKey by remember { mutableStateOf(0) }
+    var legendaryLoadedToken by remember { mutableStateOf("") }
+    var legendaryLoadedRefreshKey by remember { mutableStateOf(-1) }
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedSourceSelection by remember { mutableStateOf<PendingSourceSelection?>(null) }
     var selectedScheduleEvent by remember { mutableStateOf<ScheduledLiveEvent?>(null) }
     var scheduleLookupEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var scheduleLookupLoading by remember { mutableStateOf(false) }
-    var communitySearchQuery by remember { mutableStateOf("") }
     var selectedProduct by remember { mutableStateOf<PpvProduct?>(null) }
     var checkoutUrl by remember { mutableStateOf("") }
     var busyMessage by remember { mutableStateOf("") }
@@ -521,6 +527,27 @@ fun JojoTvApp() {
         busyMessage = ""
     }
 
+    fun playLegendary(match: LegendaryMatch, event: LibraryEvent?) {
+        val playableEvent = event ?: LibraryEvent(
+            id = match.eventId.ifBlank { match.id },
+            company = match.company.uppercase(),
+            title = match.title,
+            date = match.date,
+            year = match.date.take(4).toIntOrNull() ?: 0,
+            thumbnail = match.photoUrl,
+            description = match.label,
+            durationSeconds = 0.0,
+        )
+        when {
+            match.videoMatch != null -> playEvent(playableEvent, match.videoMatch, match.label)
+            match.videoShow != null -> playEvent(playableEvent, match.videoShow, "${match.label} · show completo")
+            event != null && event.availableVideoSources().isNotEmpty() ->
+                requestFightSources(event, FightCardMatch(title = match.label, participants = match.label, id = match.id))
+            event != null -> selectedEvent = event
+            else -> busyMessage = "Esta luta lendária não tem uma fonte de vídeo ou show vinculado no acervo."
+        }
+    }
+
     fun openOfficialPage(url: String) {
         val safe = runCatching { java.net.URI(url) }.getOrNull()
         if (safe?.scheme != "https" || safe?.host.isNullOrBlank() || safe?.userInfo != null) {
@@ -847,23 +874,69 @@ fun JojoTvApp() {
         }
     }
 
-    LaunchedEffect(destination, exploreCompany) {
-        if (destination != Destination.EXPLORE || exploreCompany == "TODAS") {
-            exploreCompanyEvents = emptyList()
-            exploreCompanyLoading = false
+    LaunchedEffect(destination, deviceToken, legendaryRefreshKey) {
+        if (destination != Destination.EXPLORE) return@LaunchedEffect
+        val token = deviceToken
+        if (token.isNullOrBlank()) {
+            legendaryMatches = emptyList()
+            legendaryEvents = emptyMap()
+            legendaryError = "Conecte esta TV à sua conta JOJO Library para abrir as lutas lendárias."
+            legendaryLoading = false
             return@LaunchedEffect
         }
-        exploreCompanyLoading = true
-        exploreCompanyEvents = libraryEvents.filter { it.company.equals(exploreCompany, true) }
+        if (legendaryLoadedToken == token && legendaryLoadedRefreshKey == legendaryRefreshKey) {
+            return@LaunchedEffect
+        }
+
+        legendaryLoading = true
+        legendaryError = ""
+        legendaryProgress = "Consultando as notas WON e CAGEMATCH no Oracle…"
         try {
-            val rows = repository.loadCompany(exploreCompany.lowercase())
-            if (rows.isNotEmpty()) exploreCompanyEvents = rows
+            val rows = repository.loadLegendaryMatches(token).shuffled()
+            legendaryMatches = rows
+            legendaryEvents = emptyMap()
+
+            val resolved = linkedMapOf<String, LibraryEvent>()
+            val failures = mutableListOf<String>()
+            val byCompany = rows
+                .filter { it.videoMatch == null && it.videoShow == null }
+                .mapNotNull { match -> legendaryCatalogCompany(match)?.let { it to match } }
+                .groupBy({ it.first }, { it.second })
+
+            for ((company, matches) in byCompany) {
+                legendaryProgress = "Localizando shows com vídeo · ${company.uppercase()}…"
+                try {
+                    val catalogue = repository.loadCompany(company)
+                    for (match in matches) {
+                        resolveLegendaryEvent(match, catalogue)?.let { resolved[match.id] = it }
+                    }
+                    legendaryEvents = resolved.toMap()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failures += company.uppercase()
+                }
+            }
+
+            legendaryLoadedToken = token
+            legendaryLoadedRefreshKey = legendaryRefreshKey
+            legendaryProgress = if (failures.isEmpty()) {
+                "${rows.size} registros da curadoria · fontes dos shows verificadas"
+            } else {
+                "Catálogos indisponíveis: ${failures.joinToString(", ")}"
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: ApiException) {
+            legendaryError = when (error.status) {
+                401 -> "A sessão JOJO desta TV expirou. Conecte-a novamente."
+                404, 405 -> "O backend ainda precisa instalar a rota /api/tv/legendary."
+                else -> error.message ?: "Não foi possível consultar as lutas lendárias."
+            }
         } catch (error: Exception) {
-            contentError = "Catálogo de $exploreCompany indisponível; usando o índice rápido. ${error.message.orEmpty()}"
+            legendaryError = error.message ?: "Não foi possível carregar as lutas lendárias."
         } finally {
-            exploreCompanyLoading = false
+            legendaryLoading = false
         }
     }
 
@@ -1042,32 +1115,21 @@ fun JojoTvApp() {
                     onOpenWatch = { destination = Destination.WATCH },
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
-                Destination.EXPLORE -> {
-                    // Explorar usa apenas o índice rápido e, quando o usuário escolhe uma empresa,
-                    // carrega só o catálogo dessa companhia. Nunca concatena os 10 catálogos de uma vez.
-                    val exploreEvents = remember(libraryEvents.size, exploreCompanyEvents.size, catalogRevision, exploreCompany) {
-                        (libraryEvents.toList() + exploreCompanyEvents)
-                            .distinctBy { "${it.company}|${it.id}" }
-                    }
-                    val exploreProducts = remember(ownedProducts.size, ppvProducts.size, catalogRevision) {
-                        (ownedProducts.toList() + ppvProducts.toList()).distinctBy { it.eventId.ifBlank { it.id } }
-                    }
-                    CommunityScreen(
-                        events = exploreEvents,
-                        products = exploreProducts,
-                        withCard = ::eventWithPpvCard,
-                        loading = publicRefreshing || libraryEvents.isEmpty() || exploreCompanyLoading,
-                        catalogRevision = catalogRevision,
-                        selectedCompany = exploreCompany,
-                        onSelectCompany = { exploreCompany = it; if (it == "TODAS") communitySearchQuery = "" },
-                        searchQuery = communitySearchQuery,
-                        onSearch = { communitySearchQuery = it },
-                        onPlayFight = ::requestFightSources,
-                        onOpenEvent = { selectedEvent = eventWithPpvCard(it) },
-                        refreshing = publicRefreshing || exploreCompanyLoading,
-                        onRefresh = ::refreshPublicContent,
-                    )
-                }
+                Destination.EXPLORE -> LegendaryScreen(
+                    matches = legendaryMatches,
+                    eventsByMatch = legendaryEvents,
+                    connected = !deviceToken.isNullOrBlank(),
+                    loading = legendaryLoading,
+                    progress = legendaryProgress,
+                    error = legendaryError,
+                    onRefresh = {
+                        legendaryRefreshKey += 1
+                        legendaryLoadedToken = ""
+                        legendaryLoadedRefreshKey = -1
+                    },
+                    onPlay = { match -> playLegendary(match, legendaryEvents[match.id]) },
+                    onOpenEvent = { event -> selectedEvent = eventWithPpvCard(event) },
+                )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
                     connected = !deviceToken.isNullOrBlank(),
@@ -1619,6 +1681,54 @@ private fun NewsScreen(
 }
 
 /** Uma luta do Explorar: o evento, a luta, os lutadores e se ela tem fonte própria (luta solo). */
+private fun legendaryCatalogCompany(match: LegendaryMatch): String? {
+    val fromEventId = match.eventId.substringBefore('|').trim().lowercase()
+    val raw = if (CatalogCompanies.any { it.equals(fromEventId, true) }) {
+        fromEventId
+    } else {
+        match.company.substringBefore('/').trim().lowercase()
+    }
+    return when (raw) {
+        "wwf", "world wrestling entertainment" -> "wwe"
+        "new japan pro wrestling" -> "njpw"
+        "ring of honor" -> "roh"
+        "impact wrestling" -> "tna"
+        "world wonder ring stardom" -> "stardom"
+        "all elite wrestling" -> "aew"
+        else -> raw.takeIf { code -> CatalogCompanies.any { it.equals(code, true) } }
+    }
+}
+
+private fun normalizeLegendaryEventTitle(value: String): String =
+    normalizeArtworkTitle(
+        value.replace(Regex("\\b(?:19|20)\\d{2}\\b"), " ")
+            .replace(Regex("^(?:WWE|WWF|NJPW|AEW|TNA|ROH|NXT|WCW|ECW|STARDOM)[:\\s-]+", RegexOption.IGNORE_CASE), "")
+    )
+
+private fun resolveLegendaryEvent(match: LegendaryMatch, catalogue: List<LibraryEvent>): LibraryEvent? {
+    val rawId = match.eventId.trim()
+    if (rawId.isNotBlank()) {
+        val idPart = rawId.substringAfter('|', rawId)
+        val exactId = catalogue.filter { event ->
+            event.id.equals(rawId, true) ||
+                event.id.equals(idPart, true) ||
+                "${event.company.lowercase()}|${event.id}".equals(rawId, true)
+        }
+        if (exactId.size == 1) return exactId.single()
+    }
+
+    val sameDate = catalogue.filter { it.date.take(10) == match.date }
+    val target = normalizeLegendaryEventTitle(match.title)
+    if (target.isBlank()) return null
+    val exact = sameDate.filter { normalizeLegendaryEventTitle(it.title) == target }
+    if (exact.size == 1) return exact.single()
+    val related = sameDate.filter {
+        val title = normalizeLegendaryEventTitle(it.title)
+        title.length >= 5 && target.length >= 5 && (title.contains(target) || target.contains(title))
+    }
+    return related.singleOrNull()
+}
+
 private data class FightRef(
     val event: LibraryEvent,
     val match: FightCardMatch,
@@ -1711,6 +1821,237 @@ private fun buildExploreIndex(
         wrestlers = display.entries.map { Triple(it.key, it.value, counts[it.key] ?: 0) }.sortedBy { it.second },
     )
 }
+
+@Composable
+private fun LegendaryScreen(
+    matches: List<LegendaryMatch>,
+    eventsByMatch: Map<String, LibraryEvent>,
+    connected: Boolean,
+    loading: Boolean,
+    progress: String,
+    error: String,
+    onRefresh: () -> Unit,
+    onPlay: (LegendaryMatch) -> Unit,
+    onOpenEvent: (LibraryEvent) -> Unit,
+) {
+    var selectedCompany by remember { mutableStateOf("TODAS") }
+    var selectedYear by remember { mutableStateOf(0) }
+    var selectedSource by remember { mutableStateOf("TODAS") }
+    var onlyVideo by remember { mutableStateOf(true) }
+    var pageIndex by remember { mutableStateOf(0) }
+
+    val companyOptions = remember(matches) {
+        (listOf("TODAS") + matches.map { it.company.uppercase(Locale.ROOT) }
+            .distinct().sorted()).distinct()
+    }
+    val yearOptions = remember(matches) {
+        matches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
+    }
+    val ratedMatches = remember(matches, selectedCompany, selectedYear, selectedSource) {
+        filterLegendaryRows(matches, selectedCompany.lowercase(Locale.ROOT).let {
+            if (it == "todas") "TODAS" else it
+        }, selectedYear, selectedSource)
+    }
+    val filteredMatches = remember(ratedMatches, eventsByMatch, onlyVideo) {
+        if (!onlyVideo) ratedMatches
+        else ratedMatches.filter { match ->
+            match.videoMatch != null || match.videoShow != null ||
+                eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true
+        }
+    }
+    val pageCount = maxOf(1, (filteredMatches.size + 5) / 6)
+    val safePage = pageIndex.coerceIn(0, pageCount - 1)
+    val visibleMatches = remember(filteredMatches, safePage) {
+        filteredMatches.drop(safePage * 6).take(6)
+    }
+
+    LaunchedEffect(selectedCompany, selectedYear, selectedSource, onlyVideo) {
+        pageIndex = 0
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("LUTAS LENDÁRIAS", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text(
+                        "Wrestling Observer Newsletter · Dave Meltzer e CAGEMATCH · curadoria da JOJO Library",
+                        color = Muted, fontSize = 13.sp,
+                    )
+                }
+                FocusAction(if (loading) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = onRefresh)
+            }
+        }
+
+        if (!connected) {
+            item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar a curadoria de lutas lendárias.") }
+        } else {
+            item {
+                androidx.tv.material3.Text("COMPANHIA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(companyOptions, key = { "legend-company-$it" }) { company ->
+                        FocusAction(
+                            company,
+                            selected = selectedCompany.equals(company, true),
+                            compact = true,
+                            onClick = { selectedCompany = company },
+                        )
+                    }
+                }
+            }
+            item {
+                androidx.tv.material3.Text("FONTE DA NOTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), key = { "legend-source-$it" }) { source ->
+                        FocusAction(
+                            source,
+                            selected = selectedSource == source,
+                            compact = true,
+                            onClick = { selectedSource = source },
+                        )
+                    }
+                }
+            }
+            if (yearOptions.isNotEmpty()) {
+                item {
+                    androidx.tv.material3.Text("ANO", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { FocusAction("TODOS", selected = selectedYear == 0, compact = true, onClick = { selectedYear = 0 }) }
+                        items(yearOptions, key = { "legend-year-$it" }) { year ->
+                            FocusAction(year.toString(), selected = selectedYear == year, compact = true, onClick = { selectedYear = year })
+                        }
+                    }
+                }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FocusAction(
+                        if (onlyVideo) "SOMENTE COM VÍDEO: SIM" else "SOMENTE COM VÍDEO: NÃO",
+                        selected = onlyVideo,
+                        compact = true,
+                        onClick = { onlyVideo = !onlyVideo },
+                    )
+                    androidx.tv.material3.Text(
+                        "${filteredMatches.size} lutas lendárias disponíveis · página ${safePage + 1}/$pageCount",
+                        color = Muted, fontSize = 12.sp,
+                    )
+                }
+            }
+            if (error.isNotBlank()) item { StatusLine(error) }
+            if (loading && matches.isEmpty()) {
+                item { EmptyRail(progress.ifBlank { "Carregando a curadoria de lutas lendárias…" }) }
+            } else if (filteredMatches.isEmpty()) {
+                item {
+                    EmptyRail(
+                        when {
+                            loading -> progress.ifBlank { "Verificando fontes de vídeo dos shows…" }
+                            onlyVideo -> "Nenhuma luta lendária com vídeo vinculado corresponde aos filtros. Desative SOMENTE COM VÍDEO para ver a curadoria completa."
+                            else -> "Nenhuma luta lendária corresponde aos filtros selecionados."
+                        }
+                    )
+                }
+            } else {
+                items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
+                    LegendaryFightRow(
+                        match = match,
+                        event = eventsByMatch[match.id],
+                        onPlay = { onPlay(match) },
+                        onOpenEvent = { event -> onOpenEvent(event) },
+                    )
+                }
+            }
+            if (filteredMatches.size > 6) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FocusAction("ANTERIORES 6", compact = true, onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) })
+                        FocusAction("PRÓXIMAS 6", primary = true, compact = true, onClick = { pageIndex = (safePage + 1).coerceAtMost(pageCount - 1) })
+                    }
+                }
+            }
+            if (loading && progress.isNotBlank()) item {
+                androidx.tv.material3.Text(progress, color = Muted, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendaryFightRow(
+    match: LegendaryMatch,
+    event: LibraryEvent?,
+    onPlay: () -> Unit,
+    onOpenEvent: (LibraryEvent) -> Unit,
+) {
+    val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
+    val hasIndividualVideo = match.videoMatch != null
+    val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
+    val dateLabel = runCatching {
+        val parts = match.date.split('-')
+        if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else match.date
+    }.getOrDefault(match.date)
+
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        RemoteCover(cover, "Imagem de ${match.title}", Modifier.width(176.dp).height(100.dp), match.company)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            androidx.tv.material3.Text(match.label, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            androidx.tv.material3.Text(
+                "${match.company.uppercase(Locale.ROOT)} · $dateLabel",
+                color = Cyan, fontSize = 12.sp,
+            )
+            androidx.tv.material3.Text(match.title, color = Muted, fontSize = 12.sp, maxLines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.tv.material3.Text(
+                    match.stars?.let { "WON ${formatLegendaryScore(it)}★" } ?: "WON · sem nota",
+                    color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                androidx.tv.material3.Text(
+                    match.cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" } ?: "CAGEMATCH · sem nota",
+                    color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                if (match.cageVotes > 0) androidx.tv.material3.Text("${match.cageVotes} votos", color = Muted, fontSize = 10.sp)
+            }
+            androidx.tv.material3.Text(
+                when {
+                    hasIndividualVideo -> "Vídeo individual da luta"
+                    hasShowVideo -> "Reprodução disponível pelo show completo"
+                    else -> "Sem vídeo vinculado"
+                },
+                color = if (hasIndividualVideo) Gold else Muted,
+                fontSize = 11.sp,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (hasIndividualVideo || hasShowVideo) {
+                FocusAction(
+                    if (hasIndividualVideo) "ASSISTIR LUTA" else "VER NO SHOW",
+                    primary = true,
+                    compact = true,
+                    onClick = onPlay,
+                )
+            }
+            if (event != null) FocusAction("VER SHOW", compact = true, onClick = { onOpenEvent(event) })
+        }
+    }
+}
+
+private fun formatLegendaryScore(value: Double): String =
+    String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
 
 @Composable
 private fun CommunityScreen(

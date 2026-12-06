@@ -1,8 +1,13 @@
 package com.jojo.tv.ui
 
+import android.app.Activity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ProgressBar
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -153,11 +158,17 @@ fun PlayerScreen(
     onSessionExpired: () -> Unit,
     onProgress: (positionMillis: Long, durationMillis: Long) -> Unit = { _, _ -> },
 ) {
-    BackHandler(onBack = onExit)
     val context = LocalContext.current
+    val activity = context as? Activity
+    val wasWindowFullscreen = remember(activity) {
+        activity?.window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0
+    }
     val host = remember(grant.url) { runCatching { java.net.URI(grant.url).host?.lowercase().orEmpty() }.getOrDefault("") }
     val isBilibili = host == "bilibili.tv" || host.endsWith(".bilibili.tv")
+    val isOkRu = host == "ok.ru" || host.endsWith(".ok.ru")
     var pageLoading by remember(grant.url) { mutableStateOf(grant.type == "iframe" && !isBilibili) }
+    var webError by remember(grant.url) { mutableStateOf("") }
+    var webFullscreen by remember(grant.url) { mutableStateOf(false) }
 
     LaunchedEffect(grant.sessionToken) {
         if (!grant.sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$"))) return@LaunchedEffect
@@ -185,6 +196,54 @@ fun PlayerScreen(
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     val webHolder = remember { arrayOfNulls<WebView>(1) }
+    val webRootHolder = remember { arrayOfNulls<FrameLayout>(1) }
+    val fullscreenViewHolder = remember { arrayOfNulls<View>(1) }
+    val fullscreenCallbackHolder = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
+    val exitWebFullscreen = {
+        val root = webRootHolder[0]
+        fullscreenViewHolder[0]?.let { view -> root?.removeView(view) }
+        fullscreenViewHolder[0] = null
+        webHolder[0]?.let { web ->
+            if (root != null && web.parent == null) {
+                root.addView(web, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ))
+            }
+            web.visibility = View.VISIBLE
+        }
+        fullscreenCallbackHolder[0]?.onCustomViewHidden()
+        fullscreenCallbackHolder[0] = null
+        if (activity != null) {
+            if (wasWindowFullscreen) activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        }
+        webFullscreen = false
+    }
+    BackHandler(onBack = { if (webFullscreen) exitWebFullscreen() else onExit() })
+    DisposableEffect(grant.url) {
+        onDispose {
+            fullscreenViewHolder[0]?.let { view -> webRootHolder[0]?.removeView(view) }
+            fullscreenCallbackHolder[0]?.onCustomViewHidden()
+            fullscreenViewHolder[0] = null
+            fullscreenCallbackHolder[0] = null
+            webHolder[0]?.let { web ->
+                runCatching {
+                    (web.parent as? ViewGroup)?.removeView(web)
+                    web.stopLoading()
+                    web.loadUrl("about:blank")
+                    web.removeAllViews()
+                    web.destroy()
+                }
+            }
+            webHolder[0] = null
+            webRootHolder[0] = null
+            if (activity != null) {
+                if (wasWindowFullscreen) activity.window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
+        }
+    }
     DisposableEffect(grant.sessionToken) {
         PlayerOverlayKeys.onToggle = { overlaysVisible = !overlaysVisible }
         onDispose { PlayerOverlayKeys.onToggle = null }
@@ -259,34 +318,115 @@ fun PlayerScreen(
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { webContext ->
-                            WebView(webContext).apply {
-                                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                            val root = FrameLayout(webContext).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                            }
+                            val web = WebView(webContext).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                // OK.ru entrega o vídeo por HTML5 e pode usar recursos/cookies de terceiros.
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
-                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                // Cookies de sessão apenas para os provedores HTTPS permitidos pela fonte.
-                                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                settings.mixedContentMode = if (isOkRu) {
+                                    android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                } else {
+                                    android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                }
+                                val cookies = android.webkit.CookieManager.getInstance()
+                                cookies.setAcceptCookie(true)
+                                cookies.setAcceptThirdPartyCookies(this, true)
                                 webHolder[0] = this
+                                webRootHolder[0] = root
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        if (!isBilibili) pageLoading = newProgress < 100
+                                    }
+
+                                    override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
+                                        if (view == null) {
+                                            callback?.onCustomViewHidden()
+                                            return
+                                        }
+                                        if (webFullscreen) exitWebFullscreen()
+                                        val container = webRootHolder[0]
+                                        if (container == null) {
+                                            callback?.onCustomViewHidden()
+                                            return
+                                        }
+                                        (view.parent as? ViewGroup)?.removeView(view)
+                                        fullscreenViewHolder[0] = view
+                                        fullscreenCallbackHolder[0] = callback
+                                        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                                        this@apply.visibility = View.GONE
+                                        container.addView(
+                                            view,
+                                            FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ),
+                                        )
+                                        webFullscreen = true
+                                    }
+
+                                    override fun onHideCustomView() {
+                                        exitWebFullscreen()
+                                    }
+                                }
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                        if (!isBilibili) pageLoading = true
+                                        if (!isBilibili) {
+                                            pageLoading = true
+                                            webError = ""
+                                        }
                                     }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         if (!isBilibili) pageLoading = false
-                                        // Se a página terminar de carregar com a tela limpa ligada, esconde de novo (não recarrega nada).
+                                        // Mantém o seletor do JOJO WATCH escondido quando a tela limpa está ativa.
                                         if (!overlaysVisibleNow.value) view?.evaluateJavascript(overlayScript(hide = true, focus = false), null)
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: android.webkit.WebResourceError?,
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            pageLoading = false
+                                            webError = if (isOkRu) {
+                                                "O OK.ru não conseguiu carregar este vídeo. Confira a conexão ou tente outra fonte."
+                                            } else {
+                                                "O provedor não conseguiu carregar o vídeo. Confira a conexão e tente novamente."
+                                            }
+                                        }
                                     }
 
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val uri = request?.url ?: return true
                                         if (!request.isForMainFrame) return false
-                                        return uri.scheme != "https" || uri.host?.lowercase().orEmpty() !in grant.allowedHosts
+                                        val nextHost = uri.host?.lowercase().orEmpty()
+                                        val allowed = nextHost in grant.allowedHosts ||
+                                            (isOkRu && (nextHost == "ok.ru" || nextHost.endsWith(".ok.ru")))
+                                        return uri.scheme != "https" || !allowed
                                     }
                                 }
                                 loadUrl(grant.url)
+                            }
+                            root.addView(web)
+                            root
+                        },
+                        update = {
+                            webHolder[0]?.let { web ->
+                                if (web.url.isNullOrBlank()) web.loadUrl(grant.url)
                             }
                         },
                     )
@@ -294,10 +434,18 @@ fun PlayerScreen(
             }
             else -> androidx.tv.material3.Text("Tipo de player não suportado.", color = Color.White, modifier = Modifier.align(Alignment.Center))
         }
-        if (pageLoading && grant.type == "iframe" && !isBilibili) {
+        if (pageLoading && grant.type == "iframe" && !isBilibili && webError.isBlank()) {
             AndroidView(
                 modifier = Modifier.align(Alignment.Center).size(42.dp),
                 factory = { viewContext -> ProgressBar(viewContext).apply { isIndeterminate = true } },
+            )
+        }
+        if (webError.isNotBlank() && grant.type == "iframe") {
+            androidx.tv.material3.Text(
+                webError,
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Center).padding(36.dp)
+                    .background(Color(0xDD080812), RoundedCornerShape(12.dp)).padding(20.dp),
             )
         }
         if (overlaysVisible) {

@@ -684,6 +684,107 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
     }
 
+    /**
+     * Lê a curadoria Oracle "Lutas lendárias" pelo proxy autenticado da TV.
+     * O token Oracle permanece no backend; o app envia somente o device token.
+     */
+    suspend fun loadLegendaryMatches(deviceToken: String): List<LegendaryMatch> {
+        require(deviceToken.isNotBlank()) { "Conecte esta TV à sua conta JOJO." }
+        val root = api.get("${NetworkApi.PPV_API}/api/tv/legendary", deviceToken, timeoutSeconds = 25)
+        val criticRows = parseLegendaryRows(root.optJSONArray("rows"))
+        val communityRows = parseLegendaryRows(root.optJSONArray("community_notes"))
+        val withCuratedSnapshot = mergeLegendaryRatings(criticRows, curatedLegendaryRows())
+        return mergeLegendaryRatings(withCuratedSnapshot, communityRows)
+            .filter { (it.stars ?: 0.0) >= 4.5 || (it.cage ?: 0.0) >= 8.0 }
+    }
+
+    private fun parseLegendaryRows(rows: org.json.JSONArray?): List<LegendaryMatch> {
+        if (rows == null) return emptyList()
+        return buildList {
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                val company = firstNonBlank(row, "company", "promotion").lowercase()
+                val date = firstNonBlank(row, "date", "event_date").take(10)
+                val title = firstNonBlank(row, "title", "event_title", "event")
+                val label = firstNonBlank(row, "label", "match_label", "match", "wrestlers")
+                if (company.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) ||
+                    title.isBlank() || label.isBlank()) continue
+
+                val external = row.optJSONObject("external")
+                fun number(primary: String, secondary: String): Double? {
+                    val raw = if (row.has(primary) && !row.isNull(primary)) row.opt(primary)
+                        else external?.opt(secondary)
+                    val value = when (raw) {
+                        is Number -> raw.toDouble()
+                        is String -> raw.replace(',', '.').toDoubleOrNull()
+                        else -> null
+                    }
+                    return value?.takeIf { it.isFinite() }
+                }
+                val eventId = firstNonBlank(row, "event_id", "eventId", "event_reference")
+                val scope = firstNonBlank(row, "video_scope", "videoScope").lowercase()
+                val genericVideo = firstNonBlank(row, "video_url", "videoUrl")
+                val matchUrl = firstNonBlank(row, "video_match", "videoMatch")
+                    .ifBlank { genericVideo.takeIf { scope == "match" }.orEmpty() }
+                val showUrl = firstNonBlank(row, "video_show", "videoShow")
+                    .ifBlank { genericVideo.takeIf { scope == "show" }.orEmpty() }
+                val matchSource = parseLegendarySource(matchUrl, "Vídeo da luta")
+                val showSource = parseLegendarySource(showUrl, "Show completo")
+                val extraSources = parseVideoSources(row.optJSONArray("sources"))
+                val finalMatchSource = matchSource ?: extraSources.firstOrNull()
+                val wonSource = firstNonBlank(row, "source", "won_source", "wonSource")
+                val cageSource = firstNonBlank(row, "cageSource", "cage_source")
+                    .ifBlank { external?.optString("cageSource").orEmpty() }
+                val cageVotes = row.optInt("cageVotes", row.optInt("cage_votes", 0))
+                val id = firstNonBlank(row, "id", "match_id")
+                    .ifBlank { "critic-$company-$date-$index" }
+
+                add(
+                    LegendaryMatch(
+                        id = id,
+                        company = company,
+                        date = date,
+                        title = title,
+                        label = label,
+                        stars = number("stars", "stars"),
+                        cage = number("cage", "cage"),
+                        cageVotes = cageVotes.coerceAtLeast(0),
+                        cageSource = cageSource,
+                        wonSource = wonSource,
+                        photoUrl = httpsOnly(firstNonBlank(row, "photo", "photo_url", "image_url")),
+                        photoSource = httpsOnly(firstNonBlank(row, "photoSource", "photo_source")),
+                        credit = firstNonBlank(row, "credit", "photo_credit"),
+                        license = httpsOnly(firstNonBlank(row, "license", "photo_license")),
+                        eventId = eventId,
+                        videoMatch = finalMatchSource,
+                        videoShow = showSource,
+                        watched = row.optBoolean("watched", false),
+                        externalOnly = row.optBoolean("externalOnly", row.optBoolean("external_only", false)),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseLegendarySource(raw: String, label: String): LibraryVideoSource? {
+        val safe = httpsOnly(raw)
+        if (safe.isBlank()) return null
+        val uri = runCatching { java.net.URI(safe) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase().orEmpty()
+        val provider = when {
+            host == "ok.ru" || host.endsWith(".ok.ru") -> "okru"
+            host == "bilibili.tv" || host.endsWith(".bilibili.tv") -> "bilibili"
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> "youtube"
+            host == "dailymotion.com" || host.endsWith(".dailymotion.com") || host == "dai.ly" -> "dailymotion"
+            host == "vk.com" || host.endsWith(".vk.com") || host == "vkvideo.ru" || host.endsWith(".vkvideo.ru") -> "vk"
+            host == "v.youku.com" || host == "player.youku.com" -> "youku"
+            host == "archive.org" || host.endsWith(".archive.org") -> "archive"
+            else -> return null
+        }
+        val row = JSONObject().put("type", provider).put("url", safe).put("label", label)
+        return parseVideoSources(org.json.JSONArray().put(row)).firstOrNull()
+    }
+
     suspend fun requestPlayback(
         eventId: String,
         deviceToken: String,
