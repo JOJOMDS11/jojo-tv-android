@@ -503,6 +503,184 @@ private suspend fun WebView.evalString(script: String): String = suspendCancella
 private fun transportScript(cmd: String, arg: Int = 0): String =
     TRANSPORT_JS.replace("__CMD__", "'" + cmd + "'").replace("__ARG__", arg.toString())
 
+/** Navegação por foco para o player Bilibili em Android TV, sem cursor virtual. */
+private const val BILIBILI_NAV_JS = """
+(function (cmd) {
+  var w = window;
+  var S = w.__jojoBilibiliNav || (w.__jojoBilibiliNav = { active: null, styles: [] });
+
+  function roots() {
+    var out = [document], seen = [];
+    while (out.length && seen.length < 40) {
+      var root = out.shift();
+      if (!root || seen.indexOf(root) >= 0) continue;
+      seen.push(root);
+      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.shadowRoot) out.push(el.shadowRoot);
+        if (el.tagName === 'IFRAME') {
+          try { if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument); } catch (_) {}
+        }
+      }
+    }
+    return seen;
+  }
+
+  function cls(el) {
+    var value = el && el.className;
+    return typeof value === 'string' ? value : (value && value.baseVal) || '';
+  }
+
+  function seekTarget(el) {
+    if (!el) return false;
+    var c = cls(el);
+    var label = ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
+    return (el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'range') ||
+      (el.getAttribute && el.getAttribute('role') === 'slider') ||
+      /(progress|seek|timebar|time-bar|playhead)/i.test(c + ' ' + label);
+  }
+
+  function visible(el) {
+    if (!el || !el.isConnected || el.disabled || el.getAttribute('aria-hidden') === 'true') return false;
+    var doc = el.ownerDocument || document, view = doc.defaultView || w, style;
+    try { style = view.getComputedStyle(el); } catch (_) { return false; }
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) === 0) return false;
+    var r = el.getBoundingClientRect();
+    return r.width >= 8 && r.height >= 2 && r.right > 0 && r.bottom > 0 &&
+      r.left < (view.innerWidth || 99999) && r.top < (view.innerHeight || 99999);
+  }
+
+  function installFocusStyle() {
+    roots().forEach(function (root) {
+      if (root.querySelector && root.querySelector('#jojo-bilibili-tv-focus-style')) return;
+      var doc = root.nodeType === 9 ? root : root.ownerDocument;
+      if (!doc || !doc.createElement) return;
+      var style = doc.createElement('style');
+      style.id = 'jojo-bilibili-tv-focus-style';
+      style.textContent = '*:focus,*:focus-visible{outline:3px solid #ffe45c!important;outline-offset:2px!important;box-shadow:0 0 0 3px rgba(255,210,0,.45)!important}';
+      try { (root.head || root).appendChild(style); S.styles.push(style); } catch (_) {}
+    });
+  }
+
+  function focusables() {
+    var selector = 'button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="slider"],[tabindex],[aria-label],[title],[class*="ctrl-btn"],[class*="ctrl-play"],[class*="ctrl-pause"],[class*="control-btn"],[class*="progress"],[class*="quality"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="danmaku"]';
+    var out = [], seen = [];
+    roots().forEach(function (root) {
+      if (!root.querySelectorAll) return;
+      var nodes = root.querySelectorAll(selector);
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (seen.indexOf(el) >= 0 || !visible(el)) continue;
+        var semantic = el.matches('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="slider"],[tabindex],[aria-label],[title]');
+        var customControl = /(ctrl-btn|ctrl-play|ctrl-pause|control-btn|progress|seek|quality|volume|fullscreen|full-screen|setting|subtitle|danmaku)/i.test(cls(el));
+        if (!semantic && !customControl) continue;
+        if (el.tagName === 'BODY' || el.tagName === 'HTML' || el.tagName === 'VIDEO') continue;
+        seen.push(el);
+        out.push(el);
+      }
+    });
+    return out;
+  }
+
+  function label(el) {
+    if (!el) return '';
+    var value = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '';
+    if (!value) value = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!value) value = cls(el).split(/\s+/).filter(Boolean).slice(-1)[0] || el.tagName.toLowerCase();
+    return String(value).replace(/\s+/g, ' ').trim().slice(0, 36);
+  }
+
+  function focusItem(el) {
+    if (!el) return 'none';
+    try {
+      if (el.tabIndex < 0) el.setAttribute('tabindex', '-1');
+      el.focus({ preventScroll: true });
+    } catch (_) { try { el.focus(); } catch (__) {} }
+    S.active = el;
+    return label(el);
+  }
+
+  function revealControls() {
+    var videos = document.querySelectorAll('video'), chosen = null, area = -1;
+    for (var i = 0; i < videos.length; i++) {
+      var r = videos[i].getBoundingClientRect(), a = r.width * r.height;
+      if (r.width > 80 && r.height > 45 && a > area) { chosen = videos[i]; area = a; }
+    }
+    var target = chosen || document.elementFromPoint((w.innerWidth || 1) / 2, (w.innerHeight || 1) - 24) || document.body;
+    var rect = target && target.getBoundingClientRect ? target.getBoundingClientRect() : { left: 0, top: 0, width: w.innerWidth || 1, height: w.innerHeight || 1 };
+    var x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height - 8);
+    try {
+      target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y, view: w }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y, view: w }));
+    } catch (_) {}
+  }
+
+  function focused() {
+    if (S.active && S.active.isConnected) return S.active;
+    var active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    return active && active !== document.body && active !== document.documentElement ? active : null;
+  }
+
+  function chooseInitial() {
+    var list = focusables(), progress = list.filter(seekTarget);
+    if (progress.length) {
+      progress.sort(function (a, b) { return b.getBoundingClientRect().width - a.getBoundingClientRect().width; });
+      return 'focus:' + focusItem(progress[0]);
+    }
+    return 'focus:' + focusItem(list[0]);
+  }
+
+  function move(delta) {
+    var list = focusables();
+    if (!list.length) return 'none';
+    var active = focused();
+    var current = active ? list.indexOf(active) : -1;
+    var index = current < 0 ? (delta > 0 ? 0 : list.length - 1) : (current + delta + list.length) % list.length;
+    return 'focus:' + focusItem(list[index]);
+  }
+
+  if (cmd === 'enter') {
+    installFocusStyle();
+    S.enabled = true;
+    revealControls();
+    var first = chooseInitial();
+    w.setTimeout(function () {
+      if (S.enabled && (!S.active || !visible(S.active))) chooseInitial();
+    }, 220);
+    return first;
+  }
+  if (cmd === 'next') return move(1);
+  if (cmd === 'prev') return move(-1);
+  if (cmd === 'kind') {
+    var current = focused();
+    if (!current) return 'none';
+    if (seekTarget(current)) return 'slider';
+    return S.active && S.active.isConnected ? 'control' : 'native';
+  }
+  if (cmd === 'activate') {
+    var active = focused();
+    if (!active) return 'none';
+    if (active.tagName === 'IFRAME') return 'native';
+    if (seekTarget(active)) return 'slider';
+    try { active.click(); return 'activated:' + label(active); } catch (_) { return 'none'; }
+  }
+  if (cmd === 'exit') {
+    S.enabled = false;
+    try { if (S.active && S.active.blur) S.active.blur(); } catch (_) {}
+    S.active = null;
+    S.styles.forEach(function (style) { try { if (style.parentNode) style.parentNode.removeChild(style); } catch (_) {} });
+    S.styles = [];
+    return 'exit';
+  }
+  return 'none';
+})(__CMD__);
+""";
+
+private fun bilibiliNavScript(command: String): String =
+    BILIBILI_NAV_JS.replace("__CMD__", "'" + command + "'")
+
 /** Estado mostrado na barra de controle própria (posição/duração em segundos). */
 private data class TransportInfo(val position: Int, val duration: Int, val paused: Boolean, val label: String)
 
@@ -528,8 +706,8 @@ private fun tapWebView(web: WebView, x: Float, y: Float) {
     }
 }
 
-/** Teclas de transporte: OK/←/→ só no OK.ru (página só com o player); teclas de mídia em qualquer player web. */
-private fun transportKeyFor(keyCode: Int, okRu: Boolean): Pair<String, Int>? = when (keyCode) {
+/** Teclas de transporte: setas/OK no OK.ru e Bilibili; teclas de mídia em qualquer player web. */
+private fun transportKeyFor(keyCode: Int, okRu: Boolean, bilibili: Boolean = false): Pair<String, Int>? = when (keyCode) {
     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "toggle" to 0
     KeyEvent.KEYCODE_MEDIA_PLAY -> "play" to 0
     KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause" to 0
@@ -538,9 +716,9 @@ private fun transportKeyFor(keyCode: Int, okRu: Boolean): Pair<String, Int>? = w
     // CH+/CH− (ou PgUp/PgDn): pulo de 5 minutos, útil em shows de horas.
     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> "seek" to 300
     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> "seek" to -300
-    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (okRu) "toggle" to 0 else null
-    KeyEvent.KEYCODE_DPAD_LEFT -> if (okRu) "seek" to -10 else null
-    KeyEvent.KEYCODE_DPAD_RIGHT -> if (okRu) "seek" to 10 else null
+    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (okRu || bilibili) "toggle" to 0 else null
+    KeyEvent.KEYCODE_DPAD_LEFT -> if (okRu || bilibili) "seek" to -10 else null
+    KeyEvent.KEYCODE_DPAD_RIGHT -> if (okRu || bilibili) "seek" to 10 else null
     else -> null
 }
 
@@ -594,6 +772,7 @@ fun PlayerScreen(
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    var bilibiliNavMode by remember(grant.sessionToken) { mutableStateOf(false) }
     var autoplayNeedsClick by remember(grant.sessionToken) { mutableStateOf(false) }
     // Test modes: 0 = JS, 1 = OK vira toque, 2 = User-Agent móvel, 3 = teclas passam à WebView.
     var transportMode by remember(grant.sessionToken) { mutableStateOf(0) }
@@ -639,6 +818,38 @@ fun PlayerScreen(
             cursor.visibility = View.VISIBLE
         } else {
             cursor?.visibility = View.GONE
+        }
+    }
+    fun dispatchBilibiliTab(web: WebView, backwards: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val meta = if (backwards) KeyEvent.META_SHIFT_ON else 0
+        web.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, meta))
+        web.dispatchKeyEvent(KeyEvent(now, now + 1, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, meta))
+    }
+    fun dispatchBilibiliKey(web: WebView, keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        web.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        web.dispatchKeyEvent(KeyEvent(now, now + 1, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+    fun setBilibiliNavMode(enabled: Boolean) {
+        bilibiliNavMode = enabled
+        hintVisible = true
+        val web = webHolder[0] ?: return
+        if (enabled) {
+            web.postDelayed({
+                if (bilibiliNavMode) {
+                    web.evaluateJavascript(bilibiliNavScript("enter")) { raw ->
+                        if (raw?.trim('"') == "focus:none") {
+                            web.requestFocus()
+                            dispatchBilibiliTab(web, backwards = false)
+                            transportToast = (transportToast.first + 1) to "Navegação nativa do Bilibili ativada"
+                        }
+                    }
+                }
+            }, 160)
+        } else {
+            web.evaluateJavascript(bilibiliNavScript("exit"), null)
+            web.requestFocus()
         }
     }
     var cursorBackKeyConsumed by remember(grant.sessionToken) { mutableStateOf(false) }
@@ -703,7 +914,12 @@ fun PlayerScreen(
                 }
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && (event.keyCode == KeyEvent.KEYCODE_PROG_GREEN || event.keyCode == KeyEvent.KEYCODE_PROG_RED)) return@cursorHandler true
-                return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu) != null
+                if (isBilibili && (blueKey || (bilibiliNavMode && event.keyCode in setOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                )))) return@cursorHandler true
+                return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu, isBilibili) != null
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
 
@@ -730,17 +946,100 @@ fun PlayerScreen(
                 return@cursorHandler true
             }
 
+            if (isBilibili && blueKey) {
+                setBilibiliNavMode(!bilibiliNavMode)
+                return@cursorHandler true
+            }
+            if (isBilibili && bilibiliNavMode) {
+                val web = webHolder[0] ?: return@cursorHandler true
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                        cursorBackKeyConsumed = true
+                        setBilibiliNavMode(false)
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        web.evaluateJavascript(bilibiliNavScript("prev")) { raw ->
+                            if (raw?.trim('"') == "none") dispatchBilibiliTab(web, backwards = true)
+                        }
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        web.evaluateJavascript(bilibiliNavScript("next")) { raw ->
+                            if (raw?.trim('"') == "none") dispatchBilibiliTab(web, backwards = false)
+                        }
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val direction = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                        val step = 10 * (1 + (event.repeatCount / 4).coerceAtMost(5)) * direction
+                        web.evaluateJavascript(bilibiliNavScript("kind")) { raw ->
+                            when (raw?.trim('"')) {
+                                "slider" -> web.evaluateJavascript(transportScript("seek", step)) { result ->
+                                    if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
+                                        refreshTransportBar(web, kick = true)
+                                    }
+                                }
+                                "control" -> web.evaluateJavascript(
+                                    bilibiliNavScript(if (direction > 0) "next" else "prev"), null
+                                )
+                                "native" -> dispatchBilibiliKey(
+                                    web,
+                                    if (direction > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT,
+                                )
+                                else -> web.evaluateJavascript(transportScript("seek", step)) { result ->
+                                    if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
+                                        refreshTransportBar(web, kick = true)
+                                    }
+                                }
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        web.evaluateJavascript(bilibiliNavScript("activate")) { raw ->
+                            when (raw?.trim('"')) {
+                                "native" -> dispatchBilibiliKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
+                                "none" -> web.evaluateJavascript(transportScript("toggle")) { result ->
+                                    when (result?.trim('"')) {
+                                        "play-requested", "pause-requested", "play-error" ->
+                                            refreshTransportBar(web, kick = true)
+                                        "none" -> dispatchBilibiliKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
+                                    }
+                                }
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                    else -> {
+                        val command = transportKeyFor(event.keyCode, false, true) ?: return@cursorHandler false
+                        if (event.repeatCount == 0 || command.first == "seek") {
+                            val step = if (kotlin.math.abs(command.second) <= 15) {
+                                command.second * (1 + (event.repeatCount / 4).coerceAtMost(5))
+                            } else command.second
+                            web.evaluateJavascript(transportScript(command.first, step)) { raw ->
+                                val result = raw?.trim('"').orEmpty()
+                                if (result == "play-requested" || result == "pause-requested" ||
+                                    result.startsWith("seek-requested:")) {
+                                    refreshTransportBar(web, kick = true)
+                                }
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                }
+            }
             if (blueKey) {
                 setPointerMode(!pointerMode)
                 return@cursorHandler true
             }
-            if (!pointerMode && longDown) {
+            if (!pointerMode && longDown && !isBilibili) {
                 setPointerMode(true)
                 return@cursorHandler true
             }
             if (!pointerMode) {
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
-                val command = transportKeyFor(event.keyCode, isOkRu) ?: return@cursorHandler false
+                val command = transportKeyFor(event.keyCode, isOkRu, isBilibili) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
                 if (event.repeatCount == 0 || command.first == "seek") {
                     // Segurar ← ou → acelera (10s, 20s, … até 60s); CH± já é pulo de 5 minutos.
@@ -1224,9 +1523,11 @@ fun PlayerScreen(
                     .background(Color(0xF2080812), RoundedCornerShape(14.dp)).padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
-        if (hintVisible || pointerMode) {
+        if (hintVisible || pointerMode || bilibiliNavMode) {
             androidx.tv.material3.Text(
                 when {
+                    bilibiliNavMode -> "BILIBILI · ↑/↓ troca controle · ←/→ busca na barra · OK ativa · AZUL fecha"
+                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL navega controles"
                     pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · SETAS ATÉ PLAY · OK CLICA · ⚙ MUDA QUALIDADE" else "CURSOR · SETAS ATÉ PLAY OU ⚙ QUALIDADE · OK CLICA · AZUL FECHA"
                     overlaysVisible && isOkRu -> "AZUL abre cursor · mova até ⚙ no OK.ru para mudar qualidade · OK pausa/continua"
                     overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o cursor · MENU, INFO ou AMARELO limpa a tela"
