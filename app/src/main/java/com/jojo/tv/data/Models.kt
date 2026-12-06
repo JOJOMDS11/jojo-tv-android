@@ -219,3 +219,27 @@ data class PlaybackGrant(
 data class ApiResult<T>(val value: T? = null, val error: String? = null) {
     val isSuccess: Boolean get() = value != null && error == null
 }
+
+
+/** Uma linha da lista "Lutas lendárias" exibida no site JOJO Library. */
+data class LegendaryMatch(
+    val id: String,
+    val company: String,
+    val date: String,
+    val title: String,
+    val label: String,
+    val stars: Double? = null,
+    val cage: Double? = null,
+    val cageVotes: Int = 0,
+    val cageSource: String = "",
+    val wonSource: String = "",
+    val photoUrl: String = "",
+    val photoSource: String = "",
+    val credit: String = "",
+    val license: String = "",
+    val eventId: String = "",
+    val videoMatch: LibraryVideoSource? = null,
+    val videoShow: LibraryVideoSource? = null,
+    val watched: Boolean = false,
+    val externalOnly: Boolean = false,
+)
