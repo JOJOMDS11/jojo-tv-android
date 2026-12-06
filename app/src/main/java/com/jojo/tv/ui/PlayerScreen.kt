@@ -378,26 +378,94 @@ private const val AUTO_START_VIDEO_JS = """
  */
 private const val TRANSPORT_JS = """
 (function (cmd, arg) {
-  var vids = document.querySelectorAll('video');
-  var v = null;
-  for (var i = 0; i < vids.length; i++) {
-    if (vids[i].readyState > 0 || vids[i].currentSrc || vids[i].src) { v = vids[i]; break; }
+  // Search the top document, open shadow roots, and same-origin frames. Cross-origin
+  // frames are reported by diag(), but are deliberately not pierced.
+  var videos = [], frames = [], shadowCount = 0, roots = [{ root: document, label: 'top' }], seen = [];
+  while (roots.length && roots.length < 40) {
+    var entry = roots.shift(), root = entry.root;
+    if (!root || seen.indexOf(root) >= 0) continue;
+    seen.push(root);
+    var found = root.querySelectorAll ? root.querySelectorAll('video,iframe,*') : [];
+    for (var i = 0; i < found.length; i++) {
+      var el = found[i];
+      if (el.tagName === 'VIDEO') videos.push({ video: el, label: entry.label });
+      if (el.tagName === 'IFRAME') {
+        var src = el.getAttribute('src') || '';
+        frames.push({ src: src, rect: el.getBoundingClientRect() });
+        try {
+          if (el.contentDocument && el.contentDocument.documentElement) {
+            roots.push({ root: el.contentDocument, label: entry.label + '/frame' + frames.length });
+          }
+        } catch (_) { /* cross-origin frame */ }
+      }
+      if (el.shadowRoot) {
+        shadowCount++;
+        roots.push({ root: el.shadowRoot, label: entry.label + '/shadow' + shadowCount });
+      }
+    }
   }
-  if (!v && vids.length) v = vids[0];
-  if (!v) return 'none';
-  var go = function () { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} };
+  var visible = function (v) {
+    var r = v.getBoundingClientRect(), w = v.ownerDocument.defaultView;
+    var s = w.getComputedStyle(v);
+    return r.width >= 80 && r.height >= 45 && s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+  };
+  var selected = -1, best = -1e12;
+  for (var j = 0; j < videos.length; j++) {
+    var candidate = videos[j].video, rect = candidate.getBoundingClientRect();
+    if (!visible(candidate)) continue;
+    var area = Math.max(0, rect.width) * Math.max(0, rect.height);
+    var duration = isFinite(candidate.duration) ? candidate.duration : 0;
+    var score = Math.min(area / 1000, 5000) + Math.min(duration, 36000) +
+      (candidate.readyState > 0 ? 80 : 0) + (candidate.currentSrc ? 120 : 0) +
+      (candidate.videoWidth > 0 && candidate.videoHeight > 0 ? 500 : 0) + (!candidate.paused ? 1000 : 0);
+    if (duration > 0 && duration < 5) score -= 50000;
+    if (score > best) { best = score; selected = j; }
+  }
+  var diag = function () {
+    var lines = ['diag videos=' + videos.length + ' iframes=' + frames.length + ' openShadow=' + shadowCount +
+      ' selected=' + (selected >= 0 ? 'v' + selected : 'none')];
+    for (var k = 0; k < videos.length && k < 8; k++) {
+      var item = videos[k], q = item.video, r = q.getBoundingClientRect();
+      var d = isFinite(q.duration) ? Math.round(q.duration) : 'inf';
+      var err = q.__jojoPlayError ? ' err=' + String(q.__jojoPlayError).slice(0, 28) : '';
+      lines.push('v' + k + '@' + item.label + ' d=' + d + ' t=' + Math.round(q.currentTime || 0) +
+        ' box=' + Math.round(r.width) + 'x' + Math.round(r.height) + ' media=' + q.videoWidth + 'x' + q.videoHeight +
+        ' rs=' + q.readyState + ' ' + (q.paused ? 'paused' : 'playing') + err);
+    }
+    for (var f = 0; f < frames.length && f < 4; f++) {
+      var frameHost = '';
+      try { var u = new URL(frames[f].src, document.baseURI); frameHost = u.host + u.pathname.slice(0, 48); }
+      catch (_) { frameHost = '(src vazio/relativo)'; }
+      lines.push('frame' + f + '=' + frameHost + ' ' + Math.round(frames[f].rect.width) + 'x' + Math.round(frames[f].rect.height));
+    }
+    return lines.join(' | ');
+  };
+  if (cmd === 'diag') return diag();
+  if (selected < 0) return 'none';
+  var v = videos[selected].video;
+  var go = function () {
+    try {
+      v.__jojoPlayError = '';
+      var p = v.play();
+      if (p && p.catch) p.catch(function (e) { v.__jojoPlayError = e && e.name ? e.name : 'play rejected'; });
+      return 'play-requested';
+    } catch (e) {
+      v.__jojoPlayError = e && e.name ? e.name : 'play error';
+      return 'play-error';
+    }
+  };
   try {
     if (cmd === 'state') return v.paused ? 'paused' : 'playing';
-    if (cmd === 'info') return 'info:' + Math.round(v.currentTime || 0) + ':' + (isFinite(v.duration) ? Math.round(v.duration) : 0) + ':' + (v.paused ? 1 : 0);
-    if (cmd === 'toggle') { if (v.paused) { go(); return 'play'; } v.pause(); return 'pause'; }
-    if (cmd === 'play') { go(); return 'play'; }
-    if (cmd === 'pause') { v.pause(); return 'pause'; }
+    if (cmd === 'info') return 'info:' + Math.round(v.currentTime || 0) + ':' + (isFinite(v.duration) ? Math.round(v.duration) : 0) + ':' + (v.paused ? 1 : 0) + ':' + v.readyState;
+    if (cmd === 'toggle') { if (v.paused) return go(); v.pause(); return 'pause-requested'; }
+    if (cmd === 'play') return go();
+    if (cmd === 'pause') { v.pause(); return 'pause-requested'; }
     if (cmd === 'seek') {
       var d = v.duration;
       var t = (v.currentTime || 0) + arg;
       if (isFinite(d) && d > 0) t = Math.min(Math.max(0, t), Math.max(0, d - 1)); else t = Math.max(0, t);
       v.currentTime = t;
-      return 'seek:' + Math.round(t) + ':' + (isFinite(d) ? Math.round(d) : 0);
+      return 'seek-requested:' + Math.round(t) + ':' + (isFinite(d) ? Math.round(d) : 0);
     }
   } catch (e) { return 'err'; }
   return 'none';
@@ -526,18 +594,29 @@ fun PlayerScreen(
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    // Test modes: 0 = JS, 1 = OK vira toque, 2 = User-Agent móvel, 3 = teclas passam à WebView.
+    var transportMode by remember(grant.sessionToken) { mutableStateOf(0) }
     var transportToast by remember(grant.sessionToken) { mutableStateOf(0 to "") }
     var transportInfo by remember(grant.sessionToken) { mutableStateOf<TransportInfo?>(null) }
     var transportBarVisible by remember(grant.sessionToken) { mutableStateOf(false) }
     var transportKick by remember(grant.sessionToken) { mutableStateOf(0) }
 
     // Lê posição/estado do vídeo da página e atualiza a barra própria. kick = true reinicia o tempo de exibição.
-    fun refreshTransportBar(web: WebView, label: String, kick: Boolean) {
+    fun refreshTransportBar(web: WebView, kick: Boolean) {
         web.evaluateJavascript(transportScript("info")) { raw ->
             val parts = raw?.trim('"').orEmpty().split(':')
-            if (parts.size == 4 && parts[0] == "info") {
-                transportInfo = TransportInfo(parts[1].toIntOrNull() ?: 0, parts[2].toIntOrNull() ?: 0, parts[3] == "1", label)
+            if (parts.size == 5 && parts[0] == "info") {
+                val paused = parts[3] == "1"
+                val ready = parts[4].toIntOrNull() ?: 0
+                val label = when {
+                    paused -> "⏸ Pausado"
+                    ready < 3 -> "◌ Carregando"
+                    else -> "▶ Reproduzindo"
+                }
+                transportInfo = TransportInfo(parts[1].toIntOrNull() ?: 0, parts[2].toIntOrNull() ?: 0, paused, label)
                 if (kick) transportKick += 1
+            } else if (raw?.trim('"') == "none") {
+                transportInfo = null
             }
         }
     }
@@ -606,9 +685,34 @@ fun PlayerScreen(
                     cursorBackKeyConsumed = false
                     if (consumed) return@cursorHandler true
                 }
+                if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
+                if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && (event.keyCode == KeyEvent.KEYCODE_PROG_GREEN || event.keyCode == KeyEvent.KEYCODE_PROG_RED)) return@cursorHandler true
                 return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu) != null
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
+
+            if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && event.repeatCount == 0 && event.keyCode == KeyEvent.KEYCODE_PROG_RED) {
+                val web = webHolder[0] ?: return@cursorHandler true
+                web.evaluateJavascript(transportScript("diag")) { raw ->
+                    transportToast = (transportToast.first + 1) to raw?.trim('"').orEmpty().take(900)
+                }
+                return@cursorHandler true
+            }
+            if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && event.repeatCount == 0 && event.keyCode == KeyEvent.KEYCODE_PROG_GREEN) {
+                val web = webHolder[0] ?: return@cursorHandler true
+                transportMode = (transportMode + 1) % 4
+                web.settings.userAgentString = if (transportMode == 2) {
+                    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                } else ""
+                if (transportMode == 0 || transportMode == 2) web.loadUrl(grant.url)
+                transportToast = (transportToast.first + 1) to when (transportMode) {
+                    0 -> "Modo 0: controle JS do vídeo selecionado (recarregando)"
+                    1 -> "Modo 1: OK envia toque no centro do player"
+                    2 -> "Modo 2: User-Agent móvel (recarregando)"
+                    else -> "Modo 3: setas e OK passam à WebView"
+                }
+                return@cursorHandler true
+            }
 
             fun setPointerMode(enabled: Boolean) {
                 pointerMode = enabled
@@ -635,6 +739,7 @@ fun PlayerScreen(
                 return@cursorHandler true
             }
             if (!pointerMode) {
+                if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
                 val command = transportKeyFor(event.keyCode, isOkRu) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
                 if (event.repeatCount == 0 || command.first == "seek") {
@@ -643,14 +748,8 @@ fun PlayerScreen(
                     web.evaluateJavascript(transportScript(command.first, step)) { raw ->
                         val result = raw?.trim('"').orEmpty()
                         when {
-                            result == "play" -> refreshTransportBar(web, "▶ Reproduzindo", kick = true)
-                            result == "pause" -> refreshTransportBar(web, "⏸ Pausado", kick = true)
-                            result.startsWith("seek:") -> {
-                                val label = if (kotlin.math.abs(step) >= 60) {
-                                    (if (step < 0) "⏪ −" else "⏩ +") + (kotlin.math.abs(step) / 60) + " min"
-                                } else (if (step < 0) "⏪ −" else "⏩ +") + kotlin.math.abs(step) + "s"
-                                refreshTransportBar(web, label, kick = true)
-                            }
+                            result == "play-requested" || result == "pause-requested" || result == "play-error" -> refreshTransportBar(web, kick = true)
+                            result.startsWith("seek-requested:") -> refreshTransportBar(web, kick = true)
                             result == "none" -> {
                                 // Ainda não há <video> na página: o OK vira um toque no centro do player para iniciá-lo.
                                 webRootHolder[0]?.let { r -> tapWebView(web, r.width / 2f, r.height / 2f) }
@@ -727,13 +826,13 @@ fun PlayerScreen(
     }
     LaunchedEffect(transportBarVisible) {
         while (transportBarVisible) {
-            delay(500)
-            webHolder[0]?.let { refreshTransportBar(it, transportInfo?.label.orEmpty(), kick = false) }
+            delay(1000)
+            webHolder[0]?.let { refreshTransportBar(it, kick = false) }
         }
     }
     LaunchedEffect(transportToast.first) {
         if (transportToast.second.isBlank()) return@LaunchedEffect
-        delay(1800)
+        delay(if (transportToast.second.startsWith("diag ")) 12_000 else 1800)
         transportToast = transportToast.first to ""
     }
     // Início automático (OK.ru, Dailymotion, páginas JOJO): se nada toca depois de carregar, tenta play no <video>,
@@ -1102,9 +1201,11 @@ fun PlayerScreen(
             androidx.tv.material3.Text(
                 transportToast.second,
                 color = Color.White,
-                fontSize = 22.sp,
-                modifier = Modifier.align(Alignment.Center)
-                    .background(Color(0xCC080812), RoundedCornerShape(14.dp)).padding(horizontal = 26.dp, vertical = 14.dp),
+                fontSize = if (transportToast.second.startsWith("diag ")) 14.sp else 22.sp,
+                maxLines = if (transportToast.second.startsWith("diag ")) 8 else 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.92f)
+                    .background(Color(0xF2080812), RoundedCornerShape(14.dp)).padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
         if (hintVisible || pointerMode) {
@@ -1123,3 +1224,4 @@ fun PlayerScreen(
         }
     }
 }
+
