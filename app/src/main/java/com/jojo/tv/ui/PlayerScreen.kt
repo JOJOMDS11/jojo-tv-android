@@ -1,6 +1,8 @@
 package com.jojo.tv.ui
 
 import android.app.Activity
+import android.content.Context
+import android.media.AudioManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -362,6 +364,76 @@ private const val AUTO_START_VIDEO_JS = """
 })();
 """
 
+/**
+ * Controle remoto para players HTML5 da página (OK.ru etc.): play/pausa e avançar/voltar no <video> da própria página.
+ * Só funciona quando o <video> está no documento principal da WebView (caso do embed do OK.ru);
+ * iframe de outro domínio não aceita script (política de mesma origem).
+ */
+private const val TRANSPORT_JS = """
+(function (cmd, arg) {
+  var vids = document.querySelectorAll('video');
+  var v = null;
+  for (var i = 0; i < vids.length; i++) {
+    if (vids[i].readyState > 0 || vids[i].currentSrc || vids[i].src) { v = vids[i]; break; }
+  }
+  if (!v && vids.length) v = vids[0];
+  if (!v) return 'none';
+  var go = function () { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} };
+  try {
+    if (cmd === 'state') return v.paused ? 'paused' : 'playing';
+    if (cmd === 'toggle') { if (v.paused) { go(); return 'play'; } v.pause(); return 'pause'; }
+    if (cmd === 'play') { go(); return 'play'; }
+    if (cmd === 'pause') { v.pause(); return 'pause'; }
+    if (cmd === 'seek') {
+      var d = v.duration;
+      var t = (v.currentTime || 0) + arg;
+      if (isFinite(d) && d > 0) t = Math.min(Math.max(0, t), Math.max(0, d - 1)); else t = Math.max(0, t);
+      v.currentTime = t;
+      return 'seek:' + Math.round(t) + ':' + (isFinite(d) ? Math.round(d) : 0);
+    }
+  } catch (e) { return 'err'; }
+  return 'none';
+})(__CMD__, __ARG__);
+"""
+
+private fun transportScript(cmd: String, arg: Int = 0): String =
+    TRANSPORT_JS.replace("__CMD__", "'" + cmd + "'").replace("__ARG__", arg.toString())
+
+private fun formatClock(totalSeconds: Int): String {
+    val seconds = totalSeconds.coerceAtLeast(0)
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+/** Toque de verdade (com cara de dedo) numa posição da WebView: aceito como gesto do usuário pelos players. */
+private fun tapWebView(web: WebView, x: Float, y: Float) {
+    val downTime = SystemClock.uptimeMillis()
+    val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+    val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
+    try {
+        web.dispatchTouchEvent(down)
+        web.dispatchTouchEvent(up)
+    } finally {
+        down.recycle()
+        up.recycle()
+    }
+}
+
+/** Teclas de transporte: OK/←/→ só no OK.ru (página só com o player); teclas de mídia em qualquer player web. */
+private fun transportKeyFor(keyCode: Int, okRu: Boolean): Pair<String, Int>? = when (keyCode) {
+    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "toggle" to 0
+    KeyEvent.KEYCODE_MEDIA_PLAY -> "play" to 0
+    KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause" to 0
+    KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> "seek" to -15
+    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> "seek" to 15
+    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (okRu) "toggle" to 0 else null
+    KeyEvent.KEYCODE_DPAD_LEFT -> if (okRu) "seek" to -10 else null
+    KeyEvent.KEYCODE_DPAD_RIGHT -> if (okRu) "seek" to 10 else null
+    else -> null
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -412,6 +484,7 @@ fun PlayerScreen(
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    var transportToast by remember(grant.sessionToken) { mutableStateOf(0 to "") }
     val webHolder = remember { arrayOfNulls<WebView>(1) }
     val webRootHolder = remember { arrayOfNulls<FrameLayout>(1) }
     val pointerViewHolder = remember { arrayOfNulls<View>(1) }
@@ -477,7 +550,7 @@ fun PlayerScreen(
                     cursorBackKeyConsumed = false
                     if (consumed) return@cursorHandler true
                 }
-                return@cursorHandler pointerMode || blueKey || longDown
+                return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu) != null
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
 
@@ -505,7 +578,29 @@ fun PlayerScreen(
                 setPointerMode(true)
                 return@cursorHandler true
             }
-            if (!pointerMode) return@cursorHandler false
+            if (!pointerMode) {
+                val command = transportKeyFor(event.keyCode, isOkRu) ?: return@cursorHandler false
+                val web = webHolder[0] ?: return@cursorHandler true
+                if (event.repeatCount == 0 || command.first == "seek") {
+                    web.evaluateJavascript(transportScript(command.first, command.second)) { raw ->
+                        val result = raw?.trim('"').orEmpty()
+                        val text = when {
+                            result == "play" -> "▶ Reproduzindo"
+                            result == "pause" -> "⏸ Pausado"
+                            result.startsWith("seek:") -> {
+                                val parts = result.split(':')
+                                val at = formatClock(parts.getOrNull(1)?.toIntOrNull() ?: 0)
+                                val total = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                                (if (command.second < 0) "⏪ " else "⏩ ") + at + if (total > 0) " / " + formatClock(total) else ""
+                            }
+                            result == "none" -> "Nenhum vídeo para controlar nesta página"
+                            else -> ""
+                        }
+                        if (text.isNotBlank()) transportToast = (transportToast.first + 1) to text
+                    }
+                }
+                return@cursorHandler true
+            }
 
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP,
@@ -562,6 +657,28 @@ fun PlayerScreen(
             PlayerOverlayKeys.onToggle = null
             PlayerCursorKeys.onKey = null
             pointerViewHolder[0]?.visibility = View.GONE
+        }
+    }
+    LaunchedEffect(transportToast.first) {
+        if (transportToast.second.isBlank()) return@LaunchedEffect
+        delay(1800)
+        transportToast = transportToast.first to ""
+    }
+    // Início automático: se depois de carregar a página nada está tocando, tenta play no <video> da página e,
+    // se continuar mudo, dá um toque real no centro do player (iframes de outro domínio não aceitam script).
+    LaunchedEffect(grant.url, pageLoading) {
+        if (grant.type != "iframe" || isBilibili || pageLoading) return@LaunchedEffect
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@LaunchedEffect
+        repeat(3) { attempt ->
+            delay(if (attempt == 0) 3500L else 5000L)
+            if (audio.isMusicActive) return@LaunchedEffect
+            val web = webHolder[0] ?: return@LaunchedEffect
+            val root = webRootHolder[0] ?: return@LaunchedEffect
+            if (pointerMode || webFullscreen || root.width <= 0 || root.height <= 0) return@LaunchedEffect
+            web.evaluateJavascript(transportScript("play"), null)
+            delay(900)
+            if (audio.isMusicActive) return@LaunchedEffect
+            tapWebView(web, root.width / 2f, root.height / 2f)
         }
     }
     LaunchedEffect(overlaysVisible) {
@@ -873,11 +990,21 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
+        if (transportToast.second.isNotBlank()) {
+            androidx.tv.material3.Text(
+                transportToast.second,
+                color = Color.White,
+                fontSize = 22.sp,
+                modifier = Modifier.align(Alignment.Center)
+                    .background(Color(0xCC080812), RoundedCornerShape(14.dp)).padding(horizontal = 26.dp, vertical = 14.dp),
+            )
+        }
         if (hintVisible || pointerMode) {
             androidx.tv.material3.Text(
                 when {
                     pointerMode -> "MODO CURSOR · SETAS MOVEM · OK CLICA NO PLAY · VOLTAR SAI"
-                    overlaysVisible -> "AZUL ou segure ↓ para ativar o cursor · MENU, INFO ou AMARELO limpa a tela"
+                    overlaysVisible && isOkRu -> "OK = pausar/continuar · ← → = voltar/avançar 10s · MENU, INFO ou AMARELO limpa a tela"
+                    overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o cursor · MENU, INFO ou AMARELO limpa a tela"
                     else -> "Tela limpa · AZUL ou segure ↓ para mover o cursor e clicar no Play"
                 },
                 color = Color.White,

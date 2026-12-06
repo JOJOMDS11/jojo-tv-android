@@ -84,6 +84,7 @@ import com.jojo.tv.data.AppUpdate
 import com.jojo.tv.data.AppUpdater
 import com.jojo.tv.data.FightCardMatch
 import com.jojo.tv.data.eventDayKey
+import com.jojo.tv.data.hasStartedAt
 import com.jojo.tv.data.hasEndedAt
 import com.jojo.tv.data.isOnAirOrToday
 import com.jojo.tv.data.ApiException
@@ -928,7 +929,23 @@ fun JojoTvApp() {
     }
 
     LaunchedEffect(destination, deviceToken, legendaryRefreshKey) {
-        if (destination != Destination.EXPLORE) return@LaunchedEffect
+        val onExplore = destination == Destination.EXPLORE
+        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.NEWS) return@LaunchedEffect
+        if (!onExplore) {
+            // Acervo e Novidades só precisam das lutas com vídeo direto; a busca pesada de shows fica no Explorar.
+            val lightToken = deviceToken
+            if (lightToken.isNullOrBlank() || legendaryMatches.isNotEmpty()) return@LaunchedEffect
+            try {
+                legendaryMatches = repository.loadLegendaryMatches(lightToken).sortedWith(
+                    compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
+                        .thenByDescending { it.date }
+                        .thenBy { it.label }
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { /* sem lutas nesta tela; o Explorar mostra o erro */ }
+            return@LaunchedEffect
+        }
         val token = deviceToken
         if (token.isNullOrBlank()) {
             legendaryMatches = emptyList()
@@ -1003,7 +1020,7 @@ fun JojoTvApp() {
     }
 
     LaunchedEffect(selectedCompany, libraryEvents.size) {
-        if (selectedCompany == "TODAS") {
+        if (selectedCompany == "TODAS" || selectedCompany == "OUTRAS") {
             companyEvents = emptyList()
             companyLoading = false
             return@LaunchedEffect
@@ -1137,6 +1154,10 @@ fun JojoTvApp() {
                     onOpenSchedule = { selectedScheduleEvent = it },
                     onPlayFight = ::requestFightSources,
                     onSurprise = { surprise(libraryEvents.toList()) },
+                    legendaryMatches = legendaryMatches,
+                    legendaryEvents = legendaryEvents,
+                    onPlayLegendary = { match -> playLegendary(match, legendaryEvents[match.id]) },
+                    onOpenLegendaryEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                 )
                 Destination.LIBRARY -> LibraryScreen(
                     allEvents = libraryEvents,
@@ -1157,6 +1178,10 @@ fun JojoTvApp() {
                     continueWatchingEvent = continueWatchingEvent,
                     continueWatchingPosition = continueWatchingPosition,
                     onContinueWatching = { playEvent(it) },
+                    legendaryMatches = legendaryMatches,
+                    legendaryEvents = legendaryEvents,
+                    onPlayLegendary = { match -> playLegendary(match, legendaryEvents[match.id]) },
+                    onOpenLegendaryEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                     onOpen = { selectedEvent = it },
                     onSurprise = { pool -> surprise(pool) },
                 )
@@ -1270,7 +1295,7 @@ fun JojoTvApp() {
                 onChooseSource = { event -> selectedScheduleEvent = null; requestEventSources(event) },
                 onViewFights = { event -> selectedScheduleEvent = null; selectedCardEvent = event },
                 onPlayPpv = { playOwnedProduct(it); selectedScheduleEvent = null },
-                onOpenPpv = { selectedScheduleEvent = null; selectedProduct = productWithCover(it) },
+                onOpenPpv = { selectedScheduleEvent = null; destination = Destination.STORE; selectedProduct = productWithCover(it) },
                 onOpenOfficial = { openOfficialPage(it) },
                 onDismiss = { selectedScheduleEvent = null },
             )
@@ -1522,11 +1547,14 @@ private fun TopBar(
             listOf(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
-                Destination.EXPLORE to "EXPLORAR",
+                Destination.EXPLORE to "★ LENDÁRIAS",
                 Destination.STORE to "LOJA",
-                Destination.WATCH to "WATCH",
+                Destination.WATCH to "REPRISES",
             ).forEach { (item, label) ->
-                if (item == Destination.STORE) {
+                if (item == Destination.EXPLORE) {
+                    // Aba de destaque: sempre com cor própria para chamar atenção.
+                    FocusAction(label, selected = destination == item, compact = true, accent = true) { onNavigate(item) }
+                } else if (item == Destination.STORE) {
                     FocusAction(
                         label,
                         selected = destination == item,
@@ -1697,7 +1725,12 @@ private fun NewsScreen(
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
     onPlayFight: (LibraryEvent, FightCardMatch) -> Unit,
     onSurprise: () -> Unit,
+    legendaryMatches: List<LegendaryMatch>,
+    legendaryEvents: Map<String, LibraryEvent>,
+    onPlayLegendary: (LegendaryMatch) -> Unit,
+    onOpenLegendaryEvent: (LibraryEvent) -> Unit,
 ) {
+    val legendaryPlayable = remember(legendaryMatches, legendaryEvents) { playableLegendary(legendaryMatches, legendaryEvents) }
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
     val recentEvents = remember(events.size, catalogRevision) {
@@ -1771,7 +1804,24 @@ private fun NewsScreen(
                 }
             } else {
                 if (latestFights.isEmpty()) {
-                    item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta com vídeo de show encontrado neste período.") }
+                    if (legendaryPlayable.isEmpty()) {
+                        item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta individual com vídeo encontrada. Conecte a TV à conta e toque em ATUALIZAR ACERVO.") }
+                    } else {
+                        item {
+                            androidx.tv.material3.Text(
+                                "Os shows recentes ainda não trazem lutas separadas · mostrando ${minOf(20, legendaryPlayable.size)} lutas lendárias com vídeo",
+                                color = Muted, fontSize = 13.sp,
+                            )
+                        }
+                        items(legendaryPlayable.take(20), key = { "news-legend-${it.id}" }) { match ->
+                            LegendaryFightRow(
+                                match = match,
+                                event = legendaryEvents[match.id],
+                                onPlay = { onPlayLegendary(match) },
+                                onOpenEvent = { event -> onOpenLegendaryEvent(event) },
+                            )
+                        }
+                    }
                 } else {
                     item { androidx.tv.material3.Text("${latestFights.size} lutas individuais vinculadas a shows com vídeo", color = Muted, fontSize = 13.sp) }
                     items(latestFights, key = { "news-fight-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { ref ->
@@ -1955,6 +2005,7 @@ private fun LegendaryScreen(
     var searchDraft by remember { mutableStateOf("") }
     var appliedSearch by remember { mutableStateOf("") }
     var pageIndex by remember { mutableStateOf(0) }
+    var picker by remember { mutableStateOf("") }
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
@@ -2012,6 +2063,28 @@ private fun LegendaryScreen(
     LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedSource, appliedSearch) {
         pageIndex = 0
     }
+    // Pesquisa ao vivo: aplica sozinha logo depois de parar de digitar.
+    LaunchedEffect(searchDraft) {
+        delay(350)
+        appliedSearch = searchDraft.trim()
+    }
+    // Completar nome: só lutadores que têm luta com vídeo.
+    val wrestlerPool = remember(playableMatches) {
+        val map = LinkedHashMap<String, String>()
+        playableMatches.forEach { match -> wrestlerNames(match.label).forEach { name -> map.putIfAbsent(normalizeSearch(name), name) } }
+        map.entries.map { it.key to it.value }
+    }
+    val nameSuggestions = remember(searchDraft, wrestlerPool) {
+        val key = normalizeSearch(searchDraft)
+        if (key.length < 2) emptyList()
+        else {
+            val tokens = key.split(' ').filter(String::isNotBlank)
+            wrestlerPool.filter { (candidate, _) -> candidate != key && tokens.all { candidate.contains(it) } }
+                .sortedBy { (candidate, _) -> if (candidate.startsWith(tokens.first())) 0 else 1 }
+                .take(6).map { it.second }
+        }
+    }
+    val anyFilter = selectedCompany != "TODAS" || selectedBrand != "TODAS" || selectedSource != "TODAS" || selectedYear != 0
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -2021,13 +2094,23 @@ private fun LegendaryScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("LUTAS LENDÁRIAS", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text("★ LUTAS LENDÁRIAS", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "WON ≥ 4,5★ ou CAGEMATCH ≥ 8,0 · somente lutas com vídeo vinculado",
+                        "As melhores lutas da história · WON ≥ 4,5★ ou CAGEMATCH ≥ 8,0 · só com vídeo",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
                 FocusAction(if (loading) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = onRefresh)
+                when (picker) {
+                    "company" -> FilterPickerDialog("COMPANHIA", companyOptions, selectedCompany, { selectedCompany = it; picker = "" }, { picker = "" })
+                    "brand" -> FilterPickerDialog("BRAND / PPV", brandOptions, selectedBrand, { selectedBrand = it; picker = "" }, { picker = "" })
+                    "source" -> FilterPickerDialog("FONTE DA NOTA", listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), selectedSource, { selectedSource = it; picker = "" }, { picker = "" })
+                    "year" -> FilterPickerDialog(
+                        "ANO", listOf("TODOS") + yearOptions.map { it.toString() },
+                        if (selectedYear == 0) "TODOS" else selectedYear.toString(),
+                        { selectedYear = it.toIntOrNull() ?: 0; picker = "" }, { picker = "" },
+                    )
+                }
             }
         }
 
@@ -2056,52 +2139,33 @@ private fun LegendaryScreen(
                     }
                 }
             }
-            item {
-                androidx.tv.material3.Text("COMPANHIA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(companyOptions, key = { "legend-company-$it" }) { company ->
-                        FocusAction(
-                            company,
-                            selected = selectedCompany.equals(company, true),
-                            compact = true,
-                            onClick = { selectedCompany = company },
-                        )
-                    }
-                }
-            }
-            item {
-                androidx.tv.material3.Text("BRAND / PPV", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(brandOptions, key = { "legend-brand-$it" }) { brand ->
-                        FocusAction(
-                            brand,
-                            selected = selectedBrand.equals(brand, true),
-                            compact = true,
-                            onClick = { selectedBrand = brand },
-                        )
-                    }
-                }
-            }
-            item {
-                androidx.tv.material3.Text("FONTE DA NOTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), key = { "legend-source-$it" }) { source ->
-                        FocusAction(
-                            source,
-                            selected = selectedSource == source,
-                            compact = true,
-                            onClick = { selectedSource = source },
-                        )
-                    }
-                }
-            }
-            if (yearOptions.isNotEmpty()) {
+            if (nameSuggestions.isNotEmpty()) {
                 item {
-                    androidx.tv.material3.Text("ANO", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { FocusAction("TODOS", selected = selectedYear == 0, compact = true, onClick = { selectedYear = 0 }) }
-                        items(yearOptions, key = { "legend-year-$it" }) { year ->
-                            FocusAction(year.toString(), selected = selectedYear == year, compact = true, onClick = { selectedYear = year })
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        androidx.tv.material3.Text("COMPLETAR NOME · só lutadores com vídeo", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(nameSuggestions, key = { _, name -> "suggest-$name" }) { index, name ->
+                                FocusAction(name, primary = index == 0, compact = true) {
+                                    searchDraft = name
+                                    appliedSearch = name
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.tv.material3.Text("FILTROS", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        FocusAction("COMPANHIA · $selectedCompany", selected = selectedCompany != "TODAS", compact = true) { picker = "company" }
+                        FocusAction("BRAND · $selectedBrand", selected = selectedBrand != "TODAS", compact = true) { picker = "brand" }
+                        FocusAction("NOTA · $selectedSource", selected = selectedSource != "TODAS", compact = true) { picker = "source" }
+                        FocusAction("ANO · ${if (selectedYear == 0) "TODOS" else selectedYear.toString()}", selected = selectedYear != 0, compact = true) { picker = "year" }
+                        if (anyFilter) {
+                            FocusAction("LIMPAR FILTROS", compact = true) {
+                                selectedCompany = "TODAS"; selectedBrand = "TODAS"; selectedSource = "TODAS"; selectedYear = 0
+                            }
                         }
                     }
                 }
@@ -2154,6 +2218,45 @@ private fun LegendaryScreen(
     }
 }
 
+
+/** Só lutas com vídeo da luta, vídeo do show ou show com fonte cadastrada. */
+private fun playableLegendary(matches: List<LegendaryMatch>, events: Map<String, LibraryEvent>): List<LegendaryMatch> =
+    matches.filter { match ->
+        match.videoMatch != null || match.videoShow != null || events[match.id]?.availableVideoSources()?.isNotEmpty() == true
+    }
+
+@Composable
+private fun FilterPickerDialog(
+    title: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalScrim(onDismiss) {
+        Column(
+            Modifier.fillMaxWidth(0.8f).heightIn(max = 520.dp).clip(RoundedCornerShape(22.dp)).background(Panel).padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            androidx.tv.material3.Text(title, color = White, fontSize = 24.sp, fontWeight = FontWeight.Black)
+            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(options.chunked(4)) { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { option ->
+                            FocusAction(
+                                option,
+                                selected = option.equals(selected, true),
+                                compact = true,
+                                initialFocus = option.equals(selected, true),
+                            ) { onSelect(option) }
+                        }
+                    }
+                }
+            }
+            FocusAction("FECHAR", compact = true, onClick = onDismiss)
+        }
+    }
+}
 
 @Composable
 private fun LegendaryFightRow(
@@ -2581,13 +2684,11 @@ private fun ScheduleEventDetail(
                 if (ownedProduct != null) {
                     FocusAction("ASSISTIR · JOJO WATCH", primary = true, onClick = { onPlayPpv(ownedProduct) })
                 } else if (ppvOffer != null) {
-                    FocusAction("PPV / OFERTA", accent = true, onClick = { onOpenPpv(ppvOffer) })
+                    // Está no catálogo da loja: leva direto para a LOJA, onde a compra é concluída.
+                    FocusAction("COMPRAR NA LOJA", primary = true, onClick = { onOpenPpv(ppvOffer) })
                 }
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!isCollision && event.officialUrl.isNotBlank()) {
-                        FocusAction("SITE OFICIAL", compact = true, onClick = { onOpenOfficial(event.officialUrl) })
-                    }
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
             }
@@ -2647,15 +2748,24 @@ private fun LibraryScreen(
     continueWatchingEvent: LibraryEvent?,
     continueWatchingPosition: Long,
     onContinueWatching: (LibraryEvent) -> Unit,
+    legendaryMatches: List<LegendaryMatch>,
+    legendaryEvents: Map<String, LibraryEvent>,
+    onPlayLegendary: (LegendaryMatch) -> Unit,
+    onOpenLegendaryEvent: (LibraryEvent) -> Unit,
     onOpen: (LibraryEvent) -> Unit,
     onSurprise: (List<LibraryEvent>) -> Unit,
 ) {
-    val companies = listOf("TODAS", "WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
+    // Mesma barra do site; "OUTRAS" reúne as companhias com poucos eventos vinculados.
+    val companies = listOf("TODAS", "WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM", "OUTRAS")
+    var showFights by remember { mutableStateOf(false) }
     val query = searchQuery.trim()
     val searching = query.isNotEmpty()
     val globalSearch = selectedCompany == "TODAS" && query.length >= 2
     val base = remember(selectedCompany, companyEvents, allEvents.size, globalSearch, searchPool) {
         val rows = when {
+            selectedCompany == "OUTRAS" -> (allEvents + searchPool + companyEvents)
+                .distinctBy { "${it.company}|${it.id}" }
+                .filter { event -> CatalogCompanies.none { it.equals(event.company, true) } }
             selectedCompany != "TODAS" -> companyEvents
             globalSearch && searchPool.isNotEmpty() -> (allEvents + searchPool).distinctBy { "${it.company}|${it.id}" }
             else -> allEvents.toList()
@@ -2710,6 +2820,7 @@ private fun LibraryScreen(
                         color = Muted, fontSize = 14.sp,
                     )
                 }
+                FocusAction(if (showFights) "VER SHOWS" else "LUTAS INDIVIDUAIS", selected = showFights, compact = true) { showFights = !showFights }
                 FocusAction(if (onlyPpv) "SOMENTE PPVs: LIGADO" else "SOMENTE PPVs: DESLIGADO", selected = onlyPpv, compact = true, onClick = onTogglePpv)
                 FocusAction("SURPREENDA-ME", primary = true, compact = true) { onSurprise(filtered) }
             }
@@ -2744,7 +2855,10 @@ private fun LibraryScreen(
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(companies) { company -> FocusAction(company, selected = selectedCompany == company, compact = true) { onCompany(company) } }
+                items(companies) { company ->
+                    val label = when (company) { "LUCHA" -> "LUCHA UNDERGROUND"; "OUTRAS" -> "OUTRAS COMPANHIAS"; else -> company }
+                    FocusAction(label, selected = selectedCompany == company, compact = true) { onCompany(company) }
+                }
             }
         }
         if (selectedCompany != "TODAS" && brands.isNotEmpty()) {
@@ -2777,7 +2891,35 @@ private fun LibraryScreen(
                 }
             }
         }
-        when {
+        if (showFights) {
+            val company = if (selectedCompany == "OUTRAS") "TODAS" else selectedCompany
+            val tokens = normalizeSearch(query).split(' ').filter(String::isNotBlank)
+            val fightMatches = filterLegendaryRows(playableLegendary(legendaryMatches, legendaryEvents), company, selectedYear, "TODAS")
+                .filter { match ->
+                    tokens.isEmpty() || run {
+                        val text = normalizeSearch(listOf(match.label, match.title, match.company, match.date, legendaryEvents[match.id]?.title.orEmpty()).joinToString(" "))
+                        tokens.all { text.contains(it) }
+                    }
+                }
+                .sortedByDescending { it.date }
+            item {
+                androidx.tv.material3.Text(
+                    "${fightMatches.size} lutas individuais com vídeo (lendárias, WON/CAGEMATCH)" + if (fightMatches.size > 40) " · mostrando 40" else "",
+                    color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+            if (fightMatches.isEmpty()) {
+                item { EmptyRail("Nenhuma luta individual com vídeo para esse filtro. Escolha TODAS, outro ano, ou conecte a TV à conta.") }
+            }
+            items(fightMatches.take(40), key = { "lib-fight-${it.id}" }) { match ->
+                LegendaryFightRow(
+                    match = match,
+                    event = legendaryEvents[match.id],
+                    onPlay = { onPlayLegendary(match) },
+                    onOpenEvent = { event -> onOpenLegendaryEvent(event) },
+                )
+            }
+        } else when {
             loading -> item { EmptyRail("Carregando o acervo completo de $selectedCompany… pode levar alguns segundos.") }
             filtered.isEmpty() && searching -> item {
                 EmptyRail(
@@ -2797,6 +2939,17 @@ private fun LibraryScreen(
 
 @Composable
 private fun StoreScreen(products: List<PpvProduct>, ownedProducts: List<PpvProduct>, connected: Boolean, onOpen: (PpvProduct) -> Unit, onOpenStoreQr: () -> Unit) {
+    val now = System.currentTimeMillis()
+    val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date()) }
+    fun isOwned(product: PpvProduct) =
+        ownedProducts.any { it.id == product.id || (product.eventId.isNotBlank() && it.eventId == product.eventId) }
+    // O próximo PPV (ainda não comprado, se houver) ganha um destaque grande no topo; antes ficava no fim da lista.
+    val upcoming = products
+        .filter { product -> !product.hasEndedAt(now) && product.eventDayKey().let { it.isNotBlank() && it >= todayKey } }
+        .sortedBy { it.eventDayKey() }
+    val featured = upcoming.firstOrNull { !isOwned(it) } ?: upcoming.firstOrNull()
+    val ordered = (upcoming + products.filterNot { product -> upcoming.any { it.id == product.id } })
+        .filter { it.id != featured?.id }
     Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2807,16 +2960,44 @@ private fun StoreScreen(products: List<PpvProduct>, ownedProducts: List<PpvProdu
         }
         if (products.isEmpty()) EmptyRail("Nenhuma oferta foi retornada pela JOJOVendas.")
         else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(15.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
-            items(products.chunked(3)) { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    row.forEach { product ->
-                        val owned = ownedProducts.any { it.id == product.id || (product.eventId.isNotBlank() && it.eventId == product.eventId) }
-                        ProductCard(product, Modifier.weight(1f), owned = owned, onClick = onOpen)
+            if (featured != null) item { FeaturedPpv(featured, isOwned(featured), onOpen) }
+            if (ordered.isNotEmpty()) {
+                if (featured != null) item { androidx.tv.material3.Text("TODAS AS OFERTAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+                items(ordered.chunked(3)) { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        row.forEach { product -> ProductCard(product, Modifier.weight(1f), owned = isOwned(product), onClick = onOpen) }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FeaturedPpv(product: PpvProduct, owned: Boolean, onOpen: (PpvProduct) -> Unit) {
+    val schedule = remember(product.eventDate, product.eventTime) { formatEventSchedule(product.eventDate, product.eventTime, System.currentTimeMillis()) }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF4A1650), Color(0xFF2A1B52), Color(0xFF16122C))))
+            .border(2.dp, Gold, RoundedCornerShape(20.dp)).padding(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RemoteCover(product.posterUrl, "Pôster de ${product.title}", Modifier.width(300.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), product.company)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Tag("★ EM DESTAQUE · PRÓXIMO PPV", Gold)
+            androidx.tv.material3.Text(product.title, color = White, fontSize = 28.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            androidx.tv.material3.Text(
+                "${product.company} · ${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()} · ${schedule.countdown}",
+                color = Cyan, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            )
+            androidx.tv.material3.Text(
+                if (owned) "✅ Você já comprou este PPV" else formatMoney(product.priceCents),
+                color = if (owned) Color(0xFF39D98A) else Magenta, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+        FocusAction(if (owned) "VER DETALHES" else "COMPRAR", primary = true) { onOpen(product) }
     }
 }
 
@@ -2854,16 +3035,13 @@ private fun WatchScreen(
     onOpen: (PpvProduct) -> Unit,
     onPair: () -> Unit,
 ) {
-    // A API pode devolver uma linha por compra; cada show aparece uma única vez.
-    val uniqueProducts = products
+    // REPRISES: só shows comprados que já aconteceram. O que está no ar ou ainda vai começar fica na aba AO VIVO.
+    val pastProducts = products
         .groupBy { it.eventId.ifBlank { it.id } }
         .values
         .map { group -> group.firstOrNull { it.watchEnabled } ?: group.first() }
-    val orderedProducts = uniqueProducts.sortedWith(
-        compareByDescending<PpvProduct> { it.watchEnabled && it.isLiveAt(nowMillis) }
-            .thenBy { it.eventDate }
-            .thenBy { it.title }
-    )
+        .filter { it.hasStartedAt(nowMillis) && !it.isLiveAt(nowMillis) }
+        .sortedWith(compareByDescending<PpvProduct> { it.eventDayKey() }.thenBy { it.title })
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -2872,8 +3050,8 @@ private fun WatchScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("JOJO WATCH", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                    androidx.tv.material3.Text("Seus PPVs comprados · sincronização automática", color = Muted, fontSize = 15.sp)
+                    androidx.tv.material3.Text("REPRISES · JOJO WATCH", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("Shows que você comprou e já aconteceram. O que está no ar ou vem aí fica na aba AO VIVO.", color = Muted, fontSize = 15.sp)
                 }
                 if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
             }
@@ -2887,14 +3065,14 @@ private fun WatchScreen(
             }
         } else {
             if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
-            if (orderedProducts.isEmpty()) {
-                item { EmptyRail("Nenhum PPV comprado foi encontrado nesta conta. Depois da confirmação do pagamento, ele aparece aqui automaticamente.") }
+            if (pastProducts.isEmpty()) {
+                item { EmptyRail("Nenhum show comprado que já tenha acontecido. Quando um PPV seu terminar, ele aparece aqui para você rever.") }
             } else {
-                item { androidx.tv.material3.Text("MINHAS TRANSMISSÕES E COMPRAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+                item { androidx.tv.material3.Text("${pastProducts.size} show(s) para rever", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        items(orderedProducts, key = { "watch-${it.id}-${it.eventId}" }) {
-                            ProductCard(it, Modifier.width(270.dp), owned = true, live = it.watchEnabled && it.isLiveAt(nowMillis), onClick = onOpen)
+                        items(pastProducts, key = { "watch-${it.id}-${it.eventId}" }) {
+                            ProductCard(it, Modifier.width(270.dp), owned = true, live = false, onClick = onOpen)
                         }
                     }
                 }
@@ -2948,10 +3126,12 @@ private fun LiveScreen(
             fields.size == 3 && fields[1].isNotBlank() && fields[2].isNotBlank()
         }.distinct().size
     val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis))
+    // Calendário curto: só hoje e os próximos 3 dias.
+    val limitKey = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis + 3L * 24L * 60L * 60L * 1000L))
     val programmingEvents = scheduleEvents
         .filter { event ->
             val date = event.date.take(10)
-            date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && date >= todayKey
+            date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && date >= todayKey && date <= limitKey
         }
         .distinctBy { it.company + "|" + it.date.take(10) + "|" + normalizeArtworkTitle(it.title) }
         .sortedWith(
@@ -2995,7 +3175,7 @@ private fun LiveScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("PROGRAMAÇÃO", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     androidx.tv.material3.Text(
-                        "Todos os eventos de hoje e futuros, organizados por companhia. A data é a data local do evento.",
+                        "Hoje e os próximos 3 dias, organizados por companhia. A data é a data local do evento.",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
@@ -3023,9 +3203,9 @@ private fun LiveScreen(
             item {
                 EmptyRail(
                     if (programmingEvents.isEmpty()) {
-                        "Nenhum evento futuro foi encontrado na programação oficial."
+                        "Nenhum evento nos próximos 3 dias na programação oficial."
                     } else {
-                        "Nenhum evento futuro de " + selectedScheduleCompany + "."
+                        "Nenhum evento de " + selectedScheduleCompany + " nos próximos 3 dias."
                     }
                 )
             }

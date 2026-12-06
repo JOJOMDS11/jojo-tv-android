@@ -114,6 +114,16 @@ fun PpvProduct.eventDayKey(): String {
     return eventDate.trim().take(10).takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }.orEmpty()
 }
 
+/** True se o evento já começou (ou terminou). Data sem horário só conta como "já foi" depois que o dia acabou. */
+fun PpvProduct.hasStartedAt(nowMillis: Long): Boolean {
+    if (isLiveAt(nowMillis) || hasEndedAt(nowMillis)) return true
+    val start = parsePpvTimestamp(eventStartsAt)
+    if (start != null) return nowMillis >= start
+    val day = eventDayKey()
+    if (day.isBlank()) return true
+    return day < localDayKey(nowMillis)
+}
+
 fun PpvProduct.hasEndedAt(nowMillis: Long): Boolean = parsePpvTimestamp(eventEndsAt)?.let { nowMillis > it } ?: false
 
 /** Aba AO VIVO: no ar agora, ou marcado para hoje (ou virando a madrugada com Watch ligado) e ainda não encerrado. */
