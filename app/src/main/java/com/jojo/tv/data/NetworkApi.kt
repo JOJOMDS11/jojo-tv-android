@@ -77,7 +77,8 @@ class NetworkApi {
             }
             if (!response.isSuccessful) {
                 val message = data.optString("message").ifBlank { "Erro HTTP ${response.code}" }
-                throw ApiException(response.code, message)
+                val errorCode = data.optString("code").takeIf { it.isNotBlank() }
+                throw ApiException(response.code, message, errorCode)
             }
             if (data.has("success") && !data.optBoolean("success", true)) {
                 throw ApiException(response.code, data.optString("message", "Operação não concluída."))
@@ -93,4 +94,4 @@ class NetworkApi {
     }
 }
 
-class ApiException(val status: Int, message: String) : IOException(message)
+class ApiException(val status: Int, message: String, val code: String? = null) : IOException(message)
