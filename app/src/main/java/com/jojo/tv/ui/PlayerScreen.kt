@@ -21,6 +21,11 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -383,6 +388,7 @@ private const val TRANSPORT_JS = """
   var go = function () { try { var p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} };
   try {
     if (cmd === 'state') return v.paused ? 'paused' : 'playing';
+    if (cmd === 'info') return 'info:' + Math.round(v.currentTime || 0) + ':' + (isFinite(v.duration) ? Math.round(v.duration) : 0) + ':' + (v.paused ? 1 : 0);
     if (cmd === 'toggle') { if (v.paused) { go(); return 'play'; } v.pause(); return 'pause'; }
     if (cmd === 'play') { go(); return 'play'; }
     if (cmd === 'pause') { v.pause(); return 'pause'; }
@@ -429,6 +435,9 @@ private suspend fun WebView.evalString(script: String): String = suspendCancella
 private fun transportScript(cmd: String, arg: Int = 0): String =
     TRANSPORT_JS.replace("__CMD__", "'" + cmd + "'").replace("__ARG__", arg.toString())
 
+/** Estado mostrado na barra de controle própria (posição/duração em segundos). */
+private data class TransportInfo(val position: Int, val duration: Int, val paused: Boolean, val label: String)
+
 private fun formatClock(totalSeconds: Int): String {
     val seconds = totalSeconds.coerceAtLeast(0)
     val h = seconds / 3600
@@ -458,6 +467,9 @@ private fun transportKeyFor(keyCode: Int, okRu: Boolean): Pair<String, Int>? = w
     KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause" to 0
     KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> "seek" to -15
     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> "seek" to 15
+    // CH+/CH− (ou PgUp/PgDn): pulo de 5 minutos, útil em shows de horas.
+    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> "seek" to 300
+    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> "seek" to -300
     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (okRu) "toggle" to 0 else null
     KeyEvent.KEYCODE_DPAD_LEFT -> if (okRu) "seek" to -10 else null
     KeyEvent.KEYCODE_DPAD_RIGHT -> if (okRu) "seek" to 10 else null
@@ -515,6 +527,20 @@ fun PlayerScreen(
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
     var transportToast by remember(grant.sessionToken) { mutableStateOf(0 to "") }
+    var transportInfo by remember(grant.sessionToken) { mutableStateOf<TransportInfo?>(null) }
+    var transportBarVisible by remember(grant.sessionToken) { mutableStateOf(false) }
+    var transportKick by remember(grant.sessionToken) { mutableStateOf(0) }
+
+    // Lê posição/estado do vídeo da página e atualiza a barra própria. kick = true reinicia o tempo de exibição.
+    fun refreshTransportBar(web: WebView, label: String, kick: Boolean) {
+        web.evaluateJavascript(transportScript("info")) { raw ->
+            val parts = raw?.trim('"').orEmpty().split(':')
+            if (parts.size == 4 && parts[0] == "info") {
+                transportInfo = TransportInfo(parts[1].toIntOrNull() ?: 0, parts[2].toIntOrNull() ?: 0, parts[3] == "1", label)
+                if (kick) transportKick += 1
+            }
+        }
+    }
     val webHolder = remember { arrayOfNulls<WebView>(1) }
     val webRootHolder = remember { arrayOfNulls<FrameLayout>(1) }
     val pointerViewHolder = remember { arrayOfNulls<View>(1) }
@@ -612,25 +638,25 @@ fun PlayerScreen(
                 val command = transportKeyFor(event.keyCode, isOkRu) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
                 if (event.repeatCount == 0 || command.first == "seek") {
-                    web.evaluateJavascript(transportScript(command.first, command.second)) { raw ->
+                    // Segurar ← ou → acelera (10s, 20s, … até 60s); CH± já é pulo de 5 minutos.
+                    val step = if (kotlin.math.abs(command.second) <= 15) command.second * (1 + (event.repeatCount / 4).coerceAtMost(5)) else command.second
+                    web.evaluateJavascript(transportScript(command.first, step)) { raw ->
                         val result = raw?.trim('"').orEmpty()
-                        val text = when {
-                            result == "play" -> "▶ Reproduzindo"
-                            result == "pause" -> "⏸ Pausado"
+                        when {
+                            result == "play" -> refreshTransportBar(web, "▶ Reproduzindo", kick = true)
+                            result == "pause" -> refreshTransportBar(web, "⏸ Pausado", kick = true)
                             result.startsWith("seek:") -> {
-                                val parts = result.split(':')
-                                val at = formatClock(parts.getOrNull(1)?.toIntOrNull() ?: 0)
-                                val total = parts.getOrNull(2)?.toIntOrNull() ?: 0
-                                (if (command.second < 0) "⏪ " else "⏩ ") + at + if (total > 0) " / " + formatClock(total) else ""
+                                val label = if (kotlin.math.abs(step) >= 60) {
+                                    (if (step < 0) "⏪ −" else "⏩ +") + (kotlin.math.abs(step) / 60) + " min"
+                                } else (if (step < 0) "⏪ −" else "⏩ +") + kotlin.math.abs(step) + "s"
+                                refreshTransportBar(web, label, kick = true)
                             }
                             result == "none" -> {
                                 // Ainda não há <video> na página: o OK vira um toque no centro do player para iniciá-lo.
                                 webRootHolder[0]?.let { r -> tapWebView(web, r.width / 2f, r.height / 2f) }
-                                "Iniciando o vídeo…"
+                                transportToast = (transportToast.first + 1) to "Iniciando o vídeo…"
                             }
-                            else -> ""
                         }
-                        if (text.isNotBlank()) transportToast = (transportToast.first + 1) to text
                     }
                 }
                 return@cursorHandler true
@@ -691,6 +717,18 @@ fun PlayerScreen(
             PlayerOverlayKeys.onToggle = null
             PlayerCursorKeys.onKey = null
             pointerViewHolder[0]?.visibility = View.GONE
+        }
+    }
+    LaunchedEffect(transportKick) {
+        if (transportKick == 0) return@LaunchedEffect
+        transportBarVisible = true
+        delay(4000)
+        transportBarVisible = false
+    }
+    LaunchedEffect(transportBarVisible) {
+        while (transportBarVisible) {
+            delay(500)
+            webHolder[0]?.let { refreshTransportBar(it, transportInfo?.label.orEmpty(), kick = false) }
         }
     }
     LaunchedEffect(transportToast.first) {
@@ -956,6 +994,8 @@ fun PlayerScreen(
                                         val nextHost = uri.host?.lowercase().orEmpty()
                                         val allowed = nextHost in grant.allowedHosts ||
                                             (isOkRu && (nextHost == "ok.ru" || nextHost.endsWith(".ok.ru")))
+                                        // No OK.ru, clicar no título/link do topo do player abriria a página completa e tiraria a pessoa do vídeo.
+                                        if (isOkRu && request.hasGesture() && uri.path.orEmpty().let { !it.startsWith("/videoembed") }) return true
                                         return uri.scheme != "https" || !allowed
                                     }
                                 }
@@ -1028,6 +1068,35 @@ fun PlayerScreen(
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
+        }
+        if (transportBarVisible) {
+            transportInfo?.let { info ->
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.82f).padding(bottom = 34.dp)
+                        .background(Color(0xE6080812), RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.tv.material3.Text(info.label.ifBlank { if (info.paused) "⏸ Pausado" else "▶ Reproduzindo" }, color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                        androidx.tv.material3.Text(
+                            formatClock(info.position) + if (info.duration > 0) " / " + formatClock(info.duration) else " · ao vivo",
+                            color = Color(0xFFB8B3D1), fontSize = 16.sp,
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(Color(0x33FFFFFF), RoundedCornerShape(4.dp))) {
+                        if (info.duration > 0) {
+                            Box(
+                                Modifier.fillMaxWidth((info.position.toFloat() / info.duration).coerceIn(0.01f, 1f)).fillMaxHeight()
+                                    .background(Color(0xFFE72ABF), RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                    androidx.tv.material3.Text(
+                        "← voltar · OK pausa/continua · → avançar (segure para acelerar) · CH± = 5 min",
+                        color = Color(0xFF9A95B8), fontSize = 12.sp,
+                    )
+                }
+            }
         }
         if (transportToast.second.isNotBlank()) {
             androidx.tv.material3.Text(
