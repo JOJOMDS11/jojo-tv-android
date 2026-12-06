@@ -20,6 +20,12 @@ Com depuração USB/rede habilitada, conecte a TV ao computador. No Chrome do co
 - Aperte VERDE para alternar entre quatro modos: controle JS, OK como toque no player, User-Agent móvel e passagem de setas/OK à WebView. Os modos que mudam User-Agent recarregam o vídeo.
 - Anote qual modo inicia o vídeo e se a barra de estado acompanha a pausa/retomada real.
 
+## Uso do autoplay e da qualidade
+
+Ao abrir o vídeo, o app tenta iniciar a reprodução automaticamente. Se o embed não iniciar após as tentativas, o cursor virtual aparece sozinho sobre o player; use as setas até **Play** e pressione **OK**. A mensagem na tela também explica esse fallback.
+
+Quando o autoplay funcionar, o cursor não aparece e a tela continua limpa. Para abrir o cursor manualmente, aperte **AZUL**; mova até o ícone de engrenagem do player OK.ru e pressione **OK** para abrir as opções de qualidade. A lista é fornecida pelo próprio OK.ru e pode variar por vídeo; o app não tem uma API confirmada para escolher a qualidade diretamente.
+
 ## Chrome DevTools
 
 Na Console do contexto principal, execute:
