@@ -26,6 +26,21 @@ Ao abrir o vídeo, o app tenta iniciar a reprodução automaticamente. Se o embe
 
 Quando o autoplay funcionar, o cursor não aparece e a tela continua limpa. Para abrir o cursor manualmente, aperte **AZUL**; mova até o ícone de engrenagem do player OK.ru e pressione **OK** para abrir as opções de qualidade. A lista é fornecida pelo próprio OK.ru e pode variar por vídeo; o app não tem uma API confirmada para escolher a qualidade diretamente.
 
+## Controles do Bilibili na Android TV
+
+No player hospedado em `bilibili.tv`, a tecla **AZUL** alterna o modo de navegação por foco. Ele não desenha nem movimenta cursor virtual.
+
+- Ao entrar, o app tenta revelar os controles e focar a barra de progresso.
+- **↑ / ↓** percorrem os controles focáveis, como TAB e SHIFT+TAB.
+- **← / →** buscam 10 segundos por toque; com um controle de progresso focado, ajustam a posição do vídeo. Segurar acelera o salto.
+- **OK** ativa o controle focado; fora de um controle, pausa/continua.
+- **CH+ / CH−** saltam cinco minutos.
+- **AZUL** sai do modo de navegação; **VOLTAR** também fecha esse modo antes de sair do player.
+
+Se o player não expuser controles acessíveis ao documento principal, o app tenta enviar TAB/SHIFT+TAB diretamente à WebView. A busca de tempo usa o elemento HTML5 `video` quando ele está acessível; um iframe de outra origem pode impedir o acesso programático aos controles internos.
+
+Teste em uma TV física: abra um vídeo do Bilibili, confira se a barra de progresso recebe o foco ao apertar AZUL, navegue até qualidade/configurações com ↑/↓, confirme com OK e teste a posição do vídeo com ←/→. O build de CI confirma compilação, mas não substitui esse teste visual no player real.
+
 ## Chrome DevTools
 
 Na Console do contexto principal, execute:
