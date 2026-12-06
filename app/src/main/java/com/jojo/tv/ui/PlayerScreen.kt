@@ -1015,7 +1015,7 @@ fun PlayerScreen(
                 setPointerMode(!pointerMode)
                 return@cursorHandler true
             }
-            if (!pointerMode && longDown) {
+            if (!pointerMode && longDown && !isBilibili) {
                 setPointerMode(true)
                 return@cursorHandler true
             }
