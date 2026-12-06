@@ -2144,6 +2144,70 @@ private fun LegendaryScreen(
     }
 }
 
+
+@Composable
+private fun LegendaryFightRow(
+    match: LegendaryMatch,
+    event: LibraryEvent?,
+    onPlay: () -> Unit,
+    onOpenEvent: (LibraryEvent) -> Unit,
+) {
+    val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
+    val hasIndividualVideo = match.videoMatch != null
+    val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
+    val dateLabel = runCatching {
+        val parts = match.date.split('-')
+        if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else match.date
+    }.getOrDefault(match.date)
+
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        RemoteCover(cover, "Imagem de ${match.title}", Modifier.width(176.dp).height(100.dp), match.company)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            androidx.tv.material3.Text(match.label, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            androidx.tv.material3.Text(
+                "${match.company.uppercase(Locale.ROOT)} · $dateLabel",
+                color = Cyan, fontSize = 12.sp,
+            )
+            androidx.tv.material3.Text(match.title, color = Muted, fontSize = 12.sp, maxLines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.tv.material3.Text(
+                    match.stars?.let { "WON ${formatLegendaryScore(it)}★" } ?: "WON · sem nota",
+                    color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                androidx.tv.material3.Text(
+                    match.cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" } ?: "CAGEMATCH · sem nota",
+                    color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                )
+                if (match.cageVotes > 0) androidx.tv.material3.Text("${match.cageVotes} votos", color = Muted, fontSize = 10.sp)
+            }
+            androidx.tv.material3.Text(
+                when {
+                    hasIndividualVideo -> "Vídeo individual da luta"
+                    hasShowVideo -> "Reprodução disponível pelo show completo"
+                    else -> "Sem vídeo vinculado"
+                },
+                color = if (hasIndividualVideo) Gold else Muted,
+                fontSize = 11.sp,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (hasIndividualVideo || hasShowVideo) {
+                FocusAction(
+                    if (hasIndividualVideo) "ASSISTIR LUTA" else "VER NO SHOW",
+                    primary = true,
+                    compact = true,
+                    onClick = onPlay,
+                )
+            }
+            if (event != null) FocusAction("VER SHOW", compact = true, onClick = { onOpenEvent(event) })
+        }
+    }
+}
+
 private fun formatLegendaryScore(value: Double): String =
     String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
 
