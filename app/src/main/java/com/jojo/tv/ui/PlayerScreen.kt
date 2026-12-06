@@ -984,7 +984,6 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         // false encaminha DOWN e UP ao WebView; o Chromium cuida do foco e do clique.
-                        webHolder[0]?.requestFocus()
                         return@cursorHandler false
                     }
                 }
