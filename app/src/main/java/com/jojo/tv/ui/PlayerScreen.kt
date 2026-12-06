@@ -814,6 +814,12 @@ fun PlayerScreen(
             cursor?.visibility = View.GONE
         }
     }
+    fun dispatchBilibiliTab(web: WebView, backwards: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val meta = if (backwards) KeyEvent.META_SHIFT_ON else 0
+        web.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, meta))
+        web.dispatchKeyEvent(KeyEvent(now, now + 1, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, meta))
+    }
     fun setBilibiliNavMode(enabled: Boolean) {
         bilibiliNavMode = enabled
         hintVisible = true
@@ -823,7 +829,9 @@ fun PlayerScreen(
                 if (bilibiliNavMode) {
                     web.evaluateJavascript(bilibiliNavScript("enter")) { raw ->
                         if (raw?.trim('"') == "focus:none") {
-                            transportToast = (transportToast.first + 1) to "Não encontrei controles focáveis neste vídeo"
+                            web.requestFocus()
+                            dispatchBilibiliTab(web, backwards = false)
+                            transportToast = (transportToast.first + 1) to "Navegação nativa do Bilibili ativada"
                         }
                     }
                 }
@@ -940,25 +948,35 @@ fun PlayerScreen(
                         return@cursorHandler true
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        web.evaluateJavascript(bilibiliNavScript("prev"), null)
+                        web.evaluateJavascript(bilibiliNavScript("prev")) { raw ->
+                            if (raw?.trim('"') == "none") dispatchBilibiliTab(web, backwards = true)
+                        }
                         return@cursorHandler true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        web.evaluateJavascript(bilibiliNavScript("next"), null)
+                        web.evaluateJavascript(bilibiliNavScript("next")) { raw ->
+                            if (raw?.trim('"') == "none") dispatchBilibiliTab(web, backwards = false)
+                        }
                         return@cursorHandler true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         val direction = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
                         val step = 10 * (1 + (event.repeatCount / 4).coerceAtMost(5)) * direction
                         web.evaluateJavascript(bilibiliNavScript("kind")) { raw ->
-                            if (raw?.trim('"') == "slider") {
-                                web.evaluateJavascript(transportScript("seek", step)) { result ->
+                            when (raw?.trim('"')) {
+                                "slider" -> web.evaluateJavascript(transportScript("seek", step)) { result ->
                                     if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
                                         refreshTransportBar(web, kick = true)
                                     }
                                 }
-                            } else {
-                                web.evaluateJavascript(bilibiliNavScript(if (direction > 0) "next" else "prev"), null)
+                                "control" -> web.evaluateJavascript(
+                                    bilibiliNavScript(if (direction > 0) "next" else "prev"), null
+                                )
+                                else -> web.evaluateJavascript(transportScript("seek", step)) { result ->
+                                    if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
+                                        refreshTransportBar(web, kick = true)
+                                    }
+                                }
                             }
                         }
                         return@cursorHandler true
