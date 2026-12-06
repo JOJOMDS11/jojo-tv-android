@@ -417,6 +417,7 @@ fun PlayerScreen(
     val pointerViewHolder = remember { arrayOfNulls<View>(1) }
     var pointerX by remember(grant.sessionToken) { mutableStateOf(0f) }
     var pointerY by remember(grant.sessionToken) { mutableStateOf(0f) }
+    var cursorBackKeyConsumed by remember(grant.sessionToken) { mutableStateOf(false) }
     val fullscreenViewHolder = remember { arrayOfNulls<View>(1) }
     val fullscreenCallbackHolder = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
     val exitWebFullscreen = {
@@ -471,6 +472,11 @@ fun PlayerScreen(
             val blueKey = event.keyCode == KeyEvent.KEYCODE_PROG_BLUE
             val longDown = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.repeatCount >= 2
             if (event.action == KeyEvent.ACTION_UP) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    val consumed = cursorBackKeyConsumed
+                    cursorBackKeyConsumed = false
+                    if (consumed) return@cursorHandler true
+                }
                 return@cursorHandler pointerMode || blueKey || longDown
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
@@ -483,8 +489,8 @@ fun PlayerScreen(
                 if (enabled && cursor != null && root != null && root.width > 0 && root.height > 0) {
                     pointerX = root.width / 2f
                     pointerY = root.height / 2f
-                    cursor.translationX = pointerX - cursor.width / 2f
-                    cursor.translationY = pointerY - cursor.height / 2f
+                    cursor.translationX = pointerX - 5f
+                    cursor.translationY = pointerY - 3f
                     cursor.visibility = View.VISIBLE
                 } else {
                     cursor?.visibility = View.GONE
@@ -518,8 +524,8 @@ fun PlayerScreen(
                     }
                     pointerX = pointerX.coerceIn(4f, (root.width - 4).coerceAtLeast(4).toFloat())
                     pointerY = pointerY.coerceIn(4f, (root.height - 4).coerceAtLeast(4).toFloat())
-                    cursor.translationX = pointerX - cursor.width / 2f
-                    cursor.translationY = pointerY - cursor.height / 2f
+                    cursor.translationX = pointerX - 5f
+                    cursor.translationY = pointerY - 3f
                     return@cursorHandler true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER,
@@ -532,7 +538,7 @@ fun PlayerScreen(
                         downTime, downTime, MotionEvent.ACTION_DOWN, pointerX, pointerY, 0
                     )
                     val up = MotionEvent.obtain(
-                        downTime, downTime + 60L, MotionEvent.ACTION_UP, pointerX, pointerY, 0
+                        downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, pointerX, pointerY, 0
                     )
                     try {
                         web.dispatchTouchEvent(down)
@@ -545,6 +551,7 @@ fun PlayerScreen(
                 }
                 KeyEvent.KEYCODE_BACK,
                 KeyEvent.KEYCODE_ESCAPE -> {
+                    cursorBackKeyConsumed = true
                     setPointerMode(false)
                     return@cursorHandler true
                 }
