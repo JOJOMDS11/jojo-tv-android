@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.jojo.tv.ui.JojoTvApp
+import com.jojo.tv.ui.PlayerCursorKeys
 import com.jojo.tv.ui.PlayerOverlayKeys
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
