@@ -165,6 +165,15 @@ private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = bui
     )
 }
 
+/** True only when the row can really open an isolated fight, not just the complete show. */
+private fun LegendaryMatch.hasIndividualVideoPlayback(): Boolean =
+    videoMatch != null || (
+        individual && startSec > 0 && videoShow?.let { source ->
+            source.playbackType in setOf("mp4", "file", "hls", "dash") ||
+                source.provider.equals("okru", ignoreCase = true)
+        } == true
+    )
+
 private fun findLinkedPpvEvent(product: PpvProduct, events: List<LibraryEvent>): LibraryEvent? {
     if (product.eventId.isNotBlank()) {
         events.firstOrNull { it.id.equals(product.eventId, ignoreCase = true) }?.let { return it }
@@ -1813,7 +1822,7 @@ private fun NewsScreen(
     // Lutas individuais aprovadas: inclui vídeo próprio e trecho vinculado a um show.
     val individualByAdded = remember(legendaryMatches) {
         legendaryMatches
-            .filter { it.videoMatch != null || (it.individual && it.videoShow != null && it.startSec > 0) }
+            .filter { it.hasIndividualVideoPlayback() }
             .sortedWith(compareByDescending<LegendaryMatch> { it.addedAtMillis }.thenByDescending { it.date })
     }
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
@@ -2104,7 +2113,7 @@ private fun LegendaryScreen(
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
-        return if (match.videoMatch != null || (match.individual && match.videoShow != null && match.startSec > 0)) {
+        return if (match.hasIndividualVideoPlayback()) {
             "LUTA INDIVIDUAL"
         } else if (event != null) {
             event.brand.ifBlank { event.show }.ifBlank { if (event.isPpv) "PPV" else "OUTROS" }
@@ -2116,8 +2125,7 @@ private fun LegendaryScreen(
     // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
     val playableMatches = remember(matches, eventsByMatch) {
         matches.filter { match ->
-            match.videoMatch != null ||
-                (match.individual && match.videoShow != null && match.startSec > 0) ||
+            match.hasIndividualVideoPlayback() ||
                 (!match.individual && (match.videoShow != null ||
                     eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true))
         }
@@ -2140,10 +2148,8 @@ private fun LegendaryScreen(
     val filteredMatches = remember(ratedMatches, selectedBrand, selectedVideoType, eventsByMatch, searchTokens) {
         ratedMatches.filter { match ->
             (selectedVideoType == "TODAS" ||
-                (selectedVideoType == "LUTAS INDIVIDUAIS" && (match.videoMatch != null ||
-                    (match.individual && match.videoShow != null && match.startSec > 0))) ||
-                (selectedVideoType == "SHOW COMPLETO" && match.videoMatch == null &&
-                    !(match.individual && match.videoShow != null && match.startSec > 0))) &&
+                (selectedVideoType == "LUTAS INDIVIDUAIS" && match.hasIndividualVideoPlayback()) ||
+                (selectedVideoType == "SHOW COMPLETO" && !match.hasIndividualVideoPlayback())) &&
                 (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
                 (searchTokens.isEmpty() || run {
                     val event = eventsByMatch[match.id]
@@ -2377,7 +2383,7 @@ private fun LegendaryFightRow(
     onOpenEvent: (LibraryEvent) -> Unit,
 ) {
     val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
-    val hasIndividualVideo = match.videoMatch != null || (match.individual && match.videoShow != null && match.startSec > 0)
+    val hasIndividualVideo = match.hasIndividualVideoPlayback()
     val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
     val dateLabel = runCatching {
         val parts = match.date.split('-')

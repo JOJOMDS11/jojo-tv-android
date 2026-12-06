@@ -1198,6 +1198,18 @@ fun PlayerScreen(
         val root = webRootHolder[0] ?: return@LaunchedEffect
         if (root.width <= 0 || root.height <= 0) return@LaunchedEffect
 
+        // OK.ru expõe o <video> no documento do embed; aproveita isso para abrir o ponto
+        // exato quando uma luta individual usa o vídeo do show como fonte.
+        val initialSeekSeconds = (grant.startPositionMillis / 1000L)
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (isOkRu && initialSeekSeconds > 0) {
+            for (attempt in 0 until 8) {
+                val seekResult = web.evalString(transportScript("seek", initialSeekSeconds))
+                if (seekResult.startsWith("seek-requested:")) break
+                delay(400L)
+            }
+        }
+
         repeat(5) { attempt ->
             delay(if (attempt == 0) 900L else 800L)
             if (webFullscreen || pointerMode || okRuNavMode) return@LaunchedEffect
