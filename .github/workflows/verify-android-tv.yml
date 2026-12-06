@@ -1,0 +1,71 @@
+name: Verify JOJO TV Android
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/verify-android-tv.yml'
+      - '.github/workflows/build-android-tv.yml'
+  push:
+    branches:
+      - 'fix/**'
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/verify-android-tv.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK 36
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          validate-wrappers: false
+
+      - name: Compile Android TV app
+        run: gradle --no-daemon :app:compileDebugKotlin --stacktrace
+
+      - name: Build JOJO TV 1.0.1 test APK
+        run: |
+          gradle --no-daemon :app:assembleDebug \
+            -PappVersionCode=10001 \
+            -PappVersionName=1.0.1 \
+            --stacktrace
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload JOJO TV 1.0.1 test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jojo-tv-1.0.1-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
