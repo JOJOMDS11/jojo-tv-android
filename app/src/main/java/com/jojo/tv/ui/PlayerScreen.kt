@@ -1,7 +1,12 @@
 package com.jojo.tv.ui
 
 import android.app.Activity
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -53,6 +58,11 @@ import kotlinx.coroutines.delay
 object PlayerOverlayKeys {
     @Volatile var onToggle: (() -> Unit)? = null
     val keyCodes: Set<Int> = setOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_YELLOW)
+}
+
+/** Cursor virtual para clicar em controles dentro de players incorporados na WebView. */
+object PlayerCursorKeys {
+    @Volatile var onKey: ((KeyEvent) -> Boolean)? = null
 }
 
 /**
@@ -401,8 +411,12 @@ fun PlayerScreen(
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
+    var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
     val webHolder = remember { arrayOfNulls<WebView>(1) }
     val webRootHolder = remember { arrayOfNulls<FrameLayout>(1) }
+    val pointerViewHolder = remember { arrayOfNulls<View>(1) }
+    var pointerX by remember(grant.sessionToken) { mutableStateOf(0f) }
+    var pointerY by remember(grant.sessionToken) { mutableStateOf(0f) }
     val fullscreenViewHolder = remember { arrayOfNulls<View>(1) }
     val fullscreenCallbackHolder = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
     val exitWebFullscreen = {
@@ -450,9 +464,98 @@ fun PlayerScreen(
             }
         }
     }
-    DisposableEffect(grant.sessionToken) {
+    DisposableEffect(grant.sessionToken, grant.type) {
         PlayerOverlayKeys.onToggle = { overlaysVisible = !overlaysVisible }
-        onDispose { PlayerOverlayKeys.onToggle = null }
+        PlayerCursorKeys.onKey = cursorHandler@{ event ->
+            if (grant.type != "iframe") return@cursorHandler false
+            val blueKey = event.keyCode == KeyEvent.KEYCODE_PROG_BLUE
+            val longDown = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.repeatCount >= 2
+            if (event.action == KeyEvent.ACTION_UP) {
+                return@cursorHandler pointerMode || blueKey || longDown
+            }
+            if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
+
+            fun setPointerMode(enabled: Boolean) {
+                pointerMode = enabled
+                hintVisible = true
+                val cursor = pointerViewHolder[0]
+                val root = webRootHolder[0]
+                if (enabled && cursor != null && root != null && root.width > 0 && root.height > 0) {
+                    pointerX = root.width / 2f
+                    pointerY = root.height / 2f
+                    cursor.translationX = pointerX - cursor.width / 2f
+                    cursor.translationY = pointerY - cursor.height / 2f
+                    cursor.visibility = View.VISIBLE
+                } else {
+                    cursor?.visibility = View.GONE
+                }
+            }
+
+            if (blueKey) {
+                setPointerMode(!pointerMode)
+                return@cursorHandler true
+            }
+            if (!pointerMode && longDown) {
+                setPointerMode(true)
+                return@cursorHandler true
+            }
+            if (!pointerMode) return@cursorHandler false
+
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val root = webRootHolder[0] ?: return@cursorHandler true
+                    val cursor = pointerViewHolder[0] ?: return@cursorHandler true
+                    val step = (root.width.coerceAtLeast(root.height) * 0.035f).coerceIn(24f, 72f)
+                    val multiplier = if (event.repeatCount > 0) 1.35f else 1f
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> pointerY -= step * multiplier
+                        KeyEvent.KEYCODE_DPAD_DOWN -> pointerY += step * multiplier
+                        KeyEvent.KEYCODE_DPAD_LEFT -> pointerX -= step * multiplier
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> pointerX += step * multiplier
+                    }
+                    pointerX = pointerX.coerceIn(4f, (root.width - 4).coerceAtLeast(4).toFloat())
+                    pointerY = pointerY.coerceIn(4f, (root.height - 4).coerceAtLeast(4).toFloat())
+                    cursor.translationX = pointerX - cursor.width / 2f
+                    cursor.translationY = pointerY - cursor.height / 2f
+                    return@cursorHandler true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    val web = webHolder[0] ?: return@cursorHandler true
+                    web.requestFocus()
+                    val downTime = SystemClock.uptimeMillis()
+                    val down = MotionEvent.obtain(
+                        downTime, downTime, MotionEvent.ACTION_DOWN, pointerX, pointerY, 0
+                    )
+                    val up = MotionEvent.obtain(
+                        downTime, downTime + 60L, MotionEvent.ACTION_UP, pointerX, pointerY, 0
+                    )
+                    try {
+                        web.dispatchTouchEvent(down)
+                        web.dispatchTouchEvent(up)
+                    } finally {
+                        down.recycle()
+                        up.recycle()
+                    }
+                    return@cursorHandler true
+                }
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    setPointerMode(false)
+                    return@cursorHandler true
+                }
+                else -> return@cursorHandler true
+            }
+        }
+        onDispose {
+            PlayerOverlayKeys.onToggle = null
+            PlayerCursorKeys.onKey = null
+            pointerViewHolder[0]?.visibility = View.GONE
+        }
     }
     LaunchedEffect(overlaysVisible) {
         if (firstRun) {
@@ -697,6 +800,39 @@ fun PlayerScreen(
                                 post { requestFocus() }
                             }
                             root.addView(web)
+                            val cursorView = object : View(webContext) {
+                                private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.WHITE
+                                    style = Paint.Style.FILL
+                                }
+                                private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.BLACK
+                                    style = Paint.Style.STROKE
+                                    strokeWidth = 4f
+                                }
+                                private val arrow = Path().apply {
+                                    moveTo(5f, 3f)
+                                    lineTo(5f, 34f)
+                                    lineTo(13f, 26f)
+                                    lineTo(20f, 39f)
+                                    lineTo(27f, 35f)
+                                    lineTo(20f, 22f)
+                                    lineTo(34f, 22f)
+                                    close()
+                                }
+                                override fun onDraw(canvas: Canvas) {
+                                    super.onDraw(canvas)
+                                    canvas.drawPath(arrow, outline)
+                                    canvas.drawPath(arrow, fill)
+                                }
+                            }.apply {
+                                isClickable = false
+                                isFocusable = false
+                                visibility = View.GONE
+                                elevation = 20f
+                            }
+                            root.addView(cursorView, FrameLayout.LayoutParams(42, 46))
+                            pointerViewHolder[0] = cursorView
                             root
                         },
                         update = {
@@ -730,9 +866,13 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
-        if (hintVisible) {
+        if (hintVisible || pointerMode) {
             androidx.tv.material3.Text(
-                if (overlaysVisible) "Aperte MENU, INFO ou AMARELO para limpar a tela" else "Tela limpa · aperte MENU, INFO ou AMARELO para mostrar os controles",
+                when {
+                    pointerMode -> "MODO CURSOR · SETAS MOVEM · OK CLICA NO PLAY · VOLTAR SAI"
+                    overlaysVisible -> "AZUL ou segure ↓ para ativar o cursor · MENU, INFO ou AMARELO limpa a tela"
+                    else -> "Tela limpa · AZUL ou segure ↓ para mover o cursor e clicar no Play"
+                },
                 color = Color.White,
                 fontSize = 14.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)
