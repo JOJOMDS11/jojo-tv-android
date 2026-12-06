@@ -594,6 +594,7 @@ fun PlayerScreen(
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    var autoplayNeedsClick by remember(grant.sessionToken) { mutableStateOf(false) }
     // Test modes: 0 = JS, 1 = OK vira toque, 2 = User-Agent móvel, 3 = teclas passam à WebView.
     var transportMode by remember(grant.sessionToken) { mutableStateOf(0) }
     var transportToast by remember(grant.sessionToken) { mutableStateOf(0 to "") }
@@ -625,6 +626,21 @@ fun PlayerScreen(
     val pointerViewHolder = remember { arrayOfNulls<View>(1) }
     var pointerX by remember(grant.sessionToken) { mutableStateOf(0f) }
     var pointerY by remember(grant.sessionToken) { mutableStateOf(0f) }
+    fun setPointerMode(enabled: Boolean) {
+        pointerMode = enabled
+        hintVisible = true
+        val cursor = pointerViewHolder[0]
+        val root = webRootHolder[0]
+        if (enabled && cursor != null && root != null && root.width > 0 && root.height > 0) {
+            pointerX = root.width / 2f
+            pointerY = root.height / 2f
+            cursor.translationX = pointerX - 5f
+            cursor.translationY = pointerY - 3f
+            cursor.visibility = View.VISIBLE
+        } else {
+            cursor?.visibility = View.GONE
+        }
+    }
     var cursorBackKeyConsumed by remember(grant.sessionToken) { mutableStateOf(false) }
     val fullscreenViewHolder = remember { arrayOfNulls<View>(1) }
     val fullscreenCallbackHolder = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
@@ -714,22 +730,6 @@ fun PlayerScreen(
                 return@cursorHandler true
             }
 
-            fun setPointerMode(enabled: Boolean) {
-                pointerMode = enabled
-                hintVisible = true
-                val cursor = pointerViewHolder[0]
-                val root = webRootHolder[0]
-                if (enabled && cursor != null && root != null && root.width > 0 && root.height > 0) {
-                    pointerX = root.width / 2f
-                    pointerY = root.height / 2f
-                    cursor.translationX = pointerX - 5f
-                    cursor.translationY = pointerY - 3f
-                    cursor.visibility = View.VISIBLE
-                } else {
-                    cursor?.visibility = View.GONE
-                }
-            }
-
             if (blueKey) {
                 setPointerMode(!pointerMode)
                 return@cursorHandler true
@@ -801,6 +801,7 @@ fun PlayerScreen(
                         down.recycle()
                         up.recycle()
                     }
+                    autoplayNeedsClick = false
                     return@cursorHandler true
                 }
                 KeyEvent.KEYCODE_BACK,
@@ -835,26 +836,41 @@ fun PlayerScreen(
         delay(if (transportToast.second.startsWith("diag ")) 12_000 else 1800)
         transportToast = transportToast.first to ""
     }
-    // Início automático (OK.ru, Dailymotion, páginas JOJO): se nada toca depois de carregar, tenta play no <video>,
-    // depois toca no botão de play que a página mostra (ou no centro). Para sozinho assim que o vídeo estiver tocando.
+    // Tenta autoplay por alguns segundos. Se o OK.ru exigir um gesto humano, deixa o cursor pronto no botão real.
     LaunchedEffect(grant.url, pageLoading) {
         if (grant.type != "iframe" || isBilibili || pageLoading) return@LaunchedEffect
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@LaunchedEffect
-        repeat(5) { attempt ->
-            delay(if (attempt == 0) 3500L else 4500L)
-            val web = webHolder[0] ?: return@LaunchedEffect
-            val root = webRootHolder[0] ?: return@LaunchedEffect
-            if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
-            if (pointerMode || webFullscreen || root.width <= 0 || root.height <= 0) return@LaunchedEffect
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val web = webHolder[0] ?: return@LaunchedEffect
+        val root = webRootHolder[0] ?: return@LaunchedEffect
+        if (root.width <= 0 || root.height <= 0) return@LaunchedEffect
+
+        repeat(7) { attempt ->
+            delay(if (attempt == 0) 1200L else 1100L)
+            if (webFullscreen) return@LaunchedEffect
+            val state = web.evalString(transportScript("state"))
+            if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
+                autoplayNeedsClick = false
+                return@LaunchedEffect
+            }
+
             web.evalString(transportScript("play"))
-            delay(900)
-            if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
+            delay(450)
+            val afterPlay = web.evalString(transportScript("state"))
+            if (afterPlay == "playing" || (afterPlay == "none" && audio?.isMusicActive == true)) {
+                autoplayNeedsClick = false
+                return@LaunchedEffect
+            }
+
             val spot = web.evalString(FIND_PLAY_JS).split(',').mapNotNull { it.toFloatOrNull() }
             if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
                 tapWebView(web, spot[0] / spot[2] * web.width, spot[1] / spot[3] * web.height)
-            } else {
-                tapWebView(web, root.width / 2f, root.height / 2f)
             }
+        }
+
+        if (web.evalString(transportScript("state")) != "playing" &&
+            !(audio?.isMusicActive == true)) {
+            autoplayNeedsClick = true
+            setPointerMode(true)
         }
     }
     LaunchedEffect(overlaysVisible) {
@@ -1211,10 +1227,10 @@ fun PlayerScreen(
         if (hintVisible || pointerMode) {
             androidx.tv.material3.Text(
                 when {
-                    pointerMode -> "MODO CURSOR · SETAS MOVEM · OK CLICA NO PLAY · VOLTAR SAI"
-                    overlaysVisible && isOkRu -> "OK = pausar/continuar · ← → = voltar/avançar 10s · MENU, INFO ou AMARELO limpa a tela"
+                    pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · SETAS ATÉ PLAY · OK CLICA · ⚙ MUDA QUALIDADE" else "CURSOR · SETAS ATÉ PLAY OU ⚙ QUALIDADE · OK CLICA · AZUL FECHA"
+                    overlaysVisible && isOkRu -> "AZUL abre cursor · mova até ⚙ no OK.ru para mudar qualidade · OK pausa/continua"
                     overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o cursor · MENU, INFO ou AMARELO limpa a tela"
-                    else -> "Tela limpa · AZUL ou segure ↓ para mover o cursor e clicar no Play"
+                    else -> if (isOkRu) "Tela limpa · AZUL abre cursor para PLAY e ⚙ QUALIDADE" else "Tela limpa · AZUL ou segure ↓ para mover o cursor e clicar no Play"
                 },
                 color = Color.White,
                 fontSize = 14.sp,
