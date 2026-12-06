@@ -2,6 +2,7 @@ package com.jojo.tv
 
 import android.os.Bundle
 import android.view.KeyEvent
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -20,6 +21,9 @@ import coil3.request.crossfade
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
         window.statusBarColor = android.graphics.Color.rgb(8, 8, 18)
         window.navigationBarColor = android.graphics.Color.rgb(8, 8, 18)
         // Configure the app-wide image loader before Compose requests any catalogue artwork.
@@ -50,3 +54,4 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 }
+
