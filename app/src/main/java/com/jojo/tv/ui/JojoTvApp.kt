@@ -154,6 +154,48 @@ private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = bui
     )
 }
 
+private fun findLinkedPpvEvent(product: PpvProduct, events: List<LibraryEvent>): LibraryEvent? {
+    if (product.eventId.isNotBlank()) {
+        events.firstOrNull { it.id.equals(product.eventId, ignoreCase = true) }?.let { return it }
+    }
+    val companyEvents = events.filter { it.company.equals(product.company, ignoreCase = true) }
+    val date = product.eventDate.take(10)
+    val dated = if (date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+        companyEvents.filter { it.date.take(10) == date }
+    } else companyEvents
+    val target = normalizeArtworkTitle(product.title)
+    val exact = dated.filter { normalizeArtworkTitle(it.title) == target }
+    if (exact.isNotEmpty()) return exact.maxByOrNull {
+        (if (it.availableVideoSources().isNotEmpty()) 100 else 0) +
+            it.fightCard.size * 2 + it.fightCard.count { match -> match.sources.isNotEmpty() }
+    }
+    val related = dated.filter {
+        val title = normalizeArtworkTitle(it.title)
+        title.length >= 6 && target.length >= 6 && (title.contains(target) || target.contains(title))
+    }
+    return related.singleOrNull()
+}
+
+private fun mergeLinkedFightCard(
+    primary: List<FightCardMatch>,
+    linked: List<FightCardMatch>,
+): List<FightCardMatch> {
+    if (primary.isEmpty()) return linked
+    if (linked.isEmpty()) return primary
+    return primary.map { match ->
+        val other = linked.firstOrNull {
+            match.id.isNotBlank() && !match.id.startsWith("fight-") &&
+                it.id.equals(match.id, ignoreCase = true)
+        } ?: linked.firstOrNull {
+            normalizeArtworkTitle(it.title) == normalizeArtworkTitle(match.title) ||
+                (match.participants.isNotBlank() &&
+                    normalizeArtworkTitle(it.participants) == normalizeArtworkTitle(match.participants))
+        }
+        if (match.sources.isNotEmpty() || other?.sources.isNullOrEmpty()) match
+        else match.copy(sources = other!!.sources)
+    }
+}
+
 private const val AEW_WORLDS_END_ARTWORK =
     "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
 
@@ -213,6 +255,8 @@ fun JojoTvApp() {
     var updateCheckMessage by remember { mutableStateOf("") }
     var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedCardProduct by remember { mutableStateOf<PpvProduct?>(null) }
+    var selectedCardProductEvent by remember { mutableStateOf<LibraryEvent?>(null) }
+    var selectedCardProductLoading by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
@@ -304,6 +348,9 @@ fun JojoTvApp() {
         }
         selectedEvent = null
         selectedCardEvent = null
+        selectedCardProduct = null
+        selectedCardProductEvent = null
+        selectedCardProductLoading = false
         selectedScheduleEvent = null
         selectedSourceSelection = PendingSourceSelection(
             event = event,
@@ -892,7 +939,12 @@ fun JojoTvApp() {
         legendaryError = ""
         legendaryProgress = "Consultando as notas WON e CAGEMATCH no Oracle…"
         try {
-            val rows = repository.loadLegendaryMatches(token).shuffled()
+            val rows = repository.loadLegendaryMatches(token)
+                .sortedWith(
+                    compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
+                        .thenByDescending { it.date }
+                        .thenBy { it.label }
+                )
             legendaryMatches = rows
             legendaryEvents = emptyMap()
 
@@ -963,7 +1015,11 @@ fun JojoTvApp() {
         when {
             selectedSourceSelection != null -> selectedSourceSelection = null
             selectedCardEvent != null -> selectedCardEvent = null
-            selectedCardProduct != null -> selectedCardProduct = null
+            selectedCardProduct != null -> {
+                selectedCardProduct = null
+                selectedCardProductEvent = null
+                selectedCardProductLoading = false
+            }
             selectedScheduleEvent != null -> selectedScheduleEvent = null
             disconnectConfirm -> disconnectConfirm = false
             else -> {
@@ -1227,7 +1283,24 @@ fun JojoTvApp() {
                 owned = ownedProducts.any { owned ->
                     (product.eventId.isNotBlank() && owned.eventId == product.eventId) || owned.id == product.id
                 },
-                onViewCard = { selectedCardProduct = product },
+                onViewCard = {
+                    selectedCardProduct = product
+                    val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+                    selectedCardProductEvent = findLinkedPpvEvent(product, knownEvents)
+                    selectedCardProductLoading = selectedCardProductEvent == null
+                    if (selectedCardProductEvent == null && product.company.isNotBlank()) {
+                        scope.launch {
+                            val catalogue = runCatching {
+                                repository.loadCompany(product.company.lowercase(Locale.ROOT))
+                            }.getOrDefault(emptyList())
+                            val found = findLinkedPpvEvent(product, catalogue)
+                            if (selectedCardProduct?.id == product.id) {
+                                selectedCardProductEvent = found
+                                selectedCardProductLoading = false
+                            }
+                        }
+                    }
+                },
                 onRefreshAccess = {
                     val token = deviceToken
                     if (token.isNullOrBlank()) {
@@ -1299,12 +1372,43 @@ fun JojoTvApp() {
         }
         selectedCardProduct?.let { product ->
             val schedule = formatEventSchedule(product.eventDate, product.eventTime, System.currentTimeMillis())
+            val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+            val linkedEvent = selectedCardProductEvent ?: findLinkedPpvEvent(product, knownEvents)
+            val linkedCard = mergeLinkedFightCard(product.fightCard, linkedEvent?.fightCard.orEmpty())
+            val playbackEvent = linkedEvent ?: LibraryEvent(
+                id = product.eventId.ifBlank { product.id },
+                company = product.company,
+                title = product.title,
+                date = product.eventDate.take(10),
+                year = product.eventDate.take(4).toIntOrNull() ?: 0,
+                thumbnail = product.posterUrl,
+                description = product.description,
+                durationSeconds = 0.0,
+                isPpv = true,
+                brand = "PPV",
+                fightCard = linkedCard,
+            )
             FightCardDialog(
                 title = product.title,
                 subtitle = "${product.company} · ${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}",
-                fightCard = product.fightCard,
-                emptyMessage = "O card ainda não foi enviado pela API da JOJOVendas para este PPV. Assim que o campo fight_card for publicado no catálogo, os combates aparecerão aqui.",
-                onDismiss = { selectedCardProduct = null },
+                fightCard = linkedCard,
+                emptyMessage = if (selectedCardProductLoading) {
+                    "Localizando as lutas vinculadas deste PPV no Acervo…"
+                } else {
+                    "Este PPV ainda não possui lutas vinculadas no catálogo."
+                },
+                showSourcesAvailable = linkedEvent?.availableVideoSources()?.isNotEmpty() == true,
+                onChooseSources = { match ->
+                    selectedCardProduct = null
+                    selectedCardProductEvent = null
+                    selectedCardProductLoading = false
+                    requestFightSources(playbackEvent, match)
+                },
+                onDismiss = {
+                    selectedCardProduct = null
+                    selectedCardProductEvent = null
+                    selectedCardProductLoading = false
+                },
             )
         }
         selectedCardEvent?.let { event ->
@@ -1835,29 +1939,57 @@ private fun LegendaryScreen(
     onOpenEvent: (LibraryEvent) -> Unit,
 ) {
     var selectedCompany by remember { mutableStateOf("TODAS") }
+    var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedYear by remember { mutableStateOf(0) }
     var selectedSource by remember { mutableStateOf("TODAS") }
-    var onlyVideo by remember { mutableStateOf(true) }
+    var searchDraft by remember { mutableStateOf("") }
+    var appliedSearch by remember { mutableStateOf("") }
     var pageIndex by remember { mutableStateOf(0) }
 
-    val companyOptions = remember(matches) {
-        (listOf("TODAS") + matches.map { it.company.uppercase(Locale.ROOT) }
-            .distinct().sorted()).distinct()
+    fun brandFor(match: LegendaryMatch): String {
+        val event = eventsByMatch[match.id]
+        return event?.brand?.ifBlank { event.show }?.ifBlank {
+            if (event.isPpv) "PPV" else "OUTROS"
+        } ?: if (match.videoMatch != null) "LUTA INDIVIDUAL" else "PPV"
     }
-    val yearOptions = remember(matches) {
-        matches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
-    }
-    val ratedMatches = remember(matches, selectedCompany, selectedYear, selectedSource) {
-        filterLegendaryRows(matches, selectedCompany.lowercase(Locale.ROOT).let {
-            if (it == "todas") "TODAS" else it
-        }, selectedYear, selectedSource)
-    }
-    val filteredMatches = remember(ratedMatches, eventsByMatch, onlyVideo) {
-        if (!onlyVideo) ratedMatches
-        else ratedMatches.filter { match ->
-            match.videoMatch != null || match.videoShow != null ||
+
+    // Nunca mostrar uma nota sem uma fonte efetiva para abrir o vídeo.
+    val playableMatches = remember(matches, eventsByMatch) {
+        matches.filter { match ->
+            match.videoMatch != null ||
+                match.videoShow != null ||
                 eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true
         }
+    }
+    val companyOptions = remember(playableMatches) {
+        (listOf("TODAS") + playableMatches.map { it.company.uppercase(Locale.ROOT) }.distinct().sorted()).distinct()
+    }
+    val brandOptions = remember(playableMatches, eventsByMatch) {
+        (listOf("TODAS") + playableMatches.map(::brandFor).distinct().sorted()).distinct()
+    }
+    val yearOptions = remember(playableMatches) {
+        playableMatches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
+    }
+    val ratedMatches = remember(playableMatches, selectedCompany, selectedYear, selectedSource) {
+        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, selectedSource)
+    }
+    val searchTokens = remember(appliedSearch) {
+        normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
+    }
+    val filteredMatches = remember(ratedMatches, selectedBrand, eventsByMatch, searchTokens) {
+        ratedMatches.filter { match ->
+            (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
+                (searchTokens.isEmpty() || run {
+                    val event = eventsByMatch[match.id]
+                    val searchable = normalizeSearch(
+                        listOf(
+                            match.label, match.title, match.company, match.date,
+                            event?.title.orEmpty(), event?.brand.orEmpty(), event?.show.orEmpty(),
+                        ).joinToString(" ")
+                    )
+                    searchTokens.all { token -> searchable.contains(token) }
+                })
+        }.sortedWith(compareByDescending<LegendaryMatch> { it.date }.thenBy { it.label })
     }
     val pageCount = maxOf(1, (filteredMatches.size + 5) / 6)
     val safePage = pageIndex.coerceIn(0, pageCount - 1)
@@ -1865,7 +1997,7 @@ private fun LegendaryScreen(
         filteredMatches.drop(safePage * 6).take(6)
     }
 
-    LaunchedEffect(selectedCompany, selectedYear, selectedSource, onlyVideo) {
+    LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedSource, appliedSearch) {
         pageIndex = 0
     }
 
@@ -1879,7 +2011,7 @@ private fun LegendaryScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("LUTAS LENDÁRIAS", color = White, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "Wrestling Observer Newsletter · Dave Meltzer e CAGEMATCH · curadoria da JOJO Library",
+                        "WON ≥ 4,5★ ou CAGEMATCH ≥ 8,0 · somente lutas com vídeo vinculado",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
@@ -1891,6 +2023,28 @@ private fun LegendaryScreen(
             item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar a curadoria de lutas lendárias.") }
         } else {
             item {
+                androidx.tv.material3.Text("PESQUISAR LUTADOR OU LUTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SearchField(
+                        value = searchDraft,
+                        onValueChange = { searchDraft = it },
+                        placeholder = "Digite o nome do lutador, combate ou evento",
+                        modifier = Modifier.weight(1f),
+                    )
+                    FocusAction("PESQUISAR", primary = true, compact = true, onClick = { appliedSearch = searchDraft.trim() })
+                    if (searchDraft.isNotBlank() || appliedSearch.isNotBlank()) {
+                        FocusAction("LIMPAR", compact = true, onClick = {
+                            searchDraft = ""
+                            appliedSearch = ""
+                        })
+                    }
+                }
+            }
+            item {
                 androidx.tv.material3.Text("COMPANHIA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(companyOptions, key = { "legend-company-$it" }) { company ->
@@ -1899,6 +2053,19 @@ private fun LegendaryScreen(
                             selected = selectedCompany.equals(company, true),
                             compact = true,
                             onClick = { selectedCompany = company },
+                        )
+                    }
+                }
+            }
+            item {
+                androidx.tv.material3.Text("BRAND / PPV", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(brandOptions, key = { "legend-brand-$it" }) { brand ->
+                        FocusAction(
+                            brand,
+                            selected = selectedBrand.equals(brand, true),
+                            compact = true,
+                            onClick = { selectedBrand = brand },
                         )
                     }
                 }
@@ -1927,34 +2094,22 @@ private fun LegendaryScreen(
                     }
                 }
             }
-            item {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FocusAction(
-                        if (onlyVideo) "SOMENTE COM VÍDEO: SIM" else "SOMENTE COM VÍDEO: NÃO",
-                        selected = onlyVideo,
-                        compact = true,
-                        onClick = { onlyVideo = !onlyVideo },
-                    )
-                    androidx.tv.material3.Text(
-                        "${filteredMatches.size} lutas lendárias disponíveis · página ${safePage + 1}/$pageCount",
-                        color = Muted, fontSize = 12.sp,
-                    )
-                }
-            }
             if (error.isNotBlank()) item { StatusLine(error) }
+            item {
+                androidx.tv.material3.Text(
+                    "${filteredMatches.size} lutas com vídeo · página ${safePage + 1}/$pageCount",
+                    color = Muted, fontSize = 12.sp,
+                )
+            }
             if (loading && matches.isEmpty()) {
                 item { EmptyRail(progress.ifBlank { "Carregando a curadoria de lutas lendárias…" }) }
             } else if (filteredMatches.isEmpty()) {
                 item {
                     EmptyRail(
                         when {
-                            loading -> progress.ifBlank { "Verificando fontes de vídeo dos shows…" }
-                            onlyVideo -> "Nenhuma luta lendária com vídeo vinculado corresponde aos filtros. Desative SOMENTE COM VÍDEO para ver a curadoria completa."
-                            else -> "Nenhuma luta lendária corresponde aos filtros selecionados."
+                            playableMatches.isEmpty() && loading -> progress.ifBlank { "Localizando fontes de vídeo nos catálogos…" }
+                            playableMatches.isEmpty() -> "Nenhuma luta com vídeo vinculado foi encontrada. Atualize o acervo e confira as fontes cadastradas."
+                            else -> "Nenhuma luta com vídeo corresponde aos filtros e à pesquisa."
                         }
                     )
                 }
@@ -1983,69 +2138,6 @@ private fun LegendaryScreen(
             if (loading && progress.isNotBlank()) item {
                 androidx.tv.material3.Text(progress, color = Muted, fontSize = 11.sp)
             }
-        }
-    }
-}
-
-@Composable
-private fun LegendaryFightRow(
-    match: LegendaryMatch,
-    event: LibraryEvent?,
-    onPlay: () -> Unit,
-    onOpenEvent: (LibraryEvent) -> Unit,
-) {
-    val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
-    val hasIndividualVideo = match.videoMatch != null
-    val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
-    val dateLabel = runCatching {
-        val parts = match.date.split('-')
-        if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else match.date
-    }.getOrDefault(match.date)
-
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(15.dp),
-    ) {
-        RemoteCover(cover, "Imagem de ${match.title}", Modifier.width(176.dp).height(100.dp), match.company)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            androidx.tv.material3.Text(match.label, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-            androidx.tv.material3.Text(
-                "${match.company.uppercase(Locale.ROOT)} · $dateLabel",
-                color = Cyan, fontSize = 12.sp,
-            )
-            androidx.tv.material3.Text(match.title, color = Muted, fontSize = 12.sp, maxLines = 2)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.tv.material3.Text(
-                    match.stars?.let { "WON ${formatLegendaryScore(it)}★" } ?: "WON · sem nota",
-                    color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                )
-                androidx.tv.material3.Text(
-                    match.cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" } ?: "CAGEMATCH · sem nota",
-                    color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                )
-                if (match.cageVotes > 0) androidx.tv.material3.Text("${match.cageVotes} votos", color = Muted, fontSize = 10.sp)
-            }
-            androidx.tv.material3.Text(
-                when {
-                    hasIndividualVideo -> "Vídeo individual da luta"
-                    hasShowVideo -> "Reprodução disponível pelo show completo"
-                    else -> "Sem vídeo vinculado"
-                },
-                color = if (hasIndividualVideo) Gold else Muted,
-                fontSize = 11.sp,
-            )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (hasIndividualVideo || hasShowVideo) {
-                FocusAction(
-                    if (hasIndividualVideo) "ASSISTIR LUTA" else "VER NO SHOW",
-                    primary = true,
-                    compact = true,
-                    onClick = onPlay,
-                )
-            }
-            if (event != null) FocusAction("VER SHOW", compact = true, onClick = { onOpenEvent(event) })
         }
     }
 }
@@ -3468,7 +3560,7 @@ private fun ProductDetail(
                 if (busyMessage.isNotBlank()) StatusLine(busyMessage)
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FocusAction("VER CARD", accent = true, onClick = onViewCard)
+                    FocusAction("VER LUTAS VINCULADAS", accent = true, onClick = onViewCard)
                     val canWatchNow = owned && ppvCanWatchNow(product, nowMillis)
                 if (canWatchNow) FocusAction("ASSISTIR AGORA", primary = true, onClick = onPlayOwned)
                 else if (!owned) FocusAction(if (connected) "COMPRAR PELO CELULAR" else "CONECTAR TV PARA COMPRAR", primary = true, onClick = onBuy)
