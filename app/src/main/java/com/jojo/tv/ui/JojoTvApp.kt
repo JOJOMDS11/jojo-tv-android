@@ -144,6 +144,13 @@ private data class PendingSourceSelection(
     val sources: List<LibraryVideoSource>,
 )
 
+private data class PendingPlayerHelp(
+    val event: LibraryEvent,
+    val source: LibraryVideoSource,
+    val title: String,
+    val startMillis: Long = 0L,
+)
+
 /** Catálogos antigos ainda podem trazer o arquivo principal ou o Bilibili em campos separados. */
 private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = buildList {
     addAll(sources)
@@ -157,6 +164,15 @@ private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = bui
         )
     )
 }
+
+/** True only when the row can really open an isolated fight, not just the complete show. */
+private fun LegendaryMatch.hasIndividualVideoPlayback(): Boolean =
+    videoMatch != null || (
+        individual && startSec > 0 && videoShow?.let { source ->
+            source.playbackType in setOf("mp4", "file", "hls", "dash") ||
+                source.provider.equals("okru", ignoreCase = true)
+        } == true
+    )
 
 private fun findLinkedPpvEvent(product: PpvProduct, events: List<LibraryEvent>): LibraryEvent? {
     if (product.eventId.isNotBlank()) {
@@ -243,6 +259,7 @@ fun JojoTvApp() {
     var showStoreQr by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedSourceSelection by remember { mutableStateOf<PendingSourceSelection?>(null) }
+    var pendingPlayerHelp by remember { mutableStateOf<PendingPlayerHelp?>(null) }
     var selectedScheduleEvent by remember { mutableStateOf<ScheduledLiveEvent?>(null) }
     var scheduleLookupEvents by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var scheduleLookupLoading by remember { mutableStateOf(false) }
@@ -266,6 +283,7 @@ fun JojoTvApp() {
     var disconnectConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var individualMatches by remember { mutableStateOf<List<Match>>(emptyList()) }
+    var individualMatchesError by remember { mutableStateOf("") }
     var newStoreCount by remember { mutableStateOf(0) }
     var playbackBusy by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -553,7 +571,13 @@ fun JojoTvApp() {
         }
     }
 
-    fun playEvent(event: LibraryEvent, source: LibraryVideoSource? = null, playbackTitle: String = event.title, startMillis: Long = 0L) {
+    fun playEvent(
+        event: LibraryEvent,
+        source: LibraryVideoSource? = null,
+        playbackTitle: String = event.title,
+        startMillis: Long = 0L,
+        skipProviderHelp: Boolean = false,
+    ) {
         val sources = event.availableVideoSources()
         if (source == null && sources.size > 1) {
             selectedEvent = null
@@ -570,6 +594,20 @@ fun JojoTvApp() {
         val chosen = source ?: sources.firstOrNull()
         if (chosen == null) {
             busyMessage = "Este show ainda não tem uma fonte de vídeo cadastrada."
+            return
+        }
+        val provider = chosen.provider.trim().lowercase(Locale.ROOT)
+        if (!skipProviderHelp && provider in setOf("okru", "ok.ru", "bilibili", "bili")) {
+            pendingPlayerHelp = PendingPlayerHelp(
+                event = event,
+                source = chosen,
+                title = playbackTitle,
+                startMillis = startMillis,
+            )
+            selectedEvent = null
+            selectedSourceSelection = null
+            selectedScheduleEvent = null
+            selectedCardEvent = null
             return
         }
         val savedPosition = tvPreferences.getLong("resume_${event.id}", 0L).coerceAtLeast(0L)
@@ -959,6 +997,9 @@ fun JojoTvApp() {
             try {
                 val loadedLight = repository.loadLegendaryWithIndividual(lightToken)
                 individualMatches = loadedLight.second
+                individualMatchesError = if (repository.individualMatchesEndpointMissing) {
+                    "A TV já está pronta para exibir lutas individuais, mas falta publicar no backend a rota autenticada /api/tv/matches com os registros aprovados na Oracle."
+                } else ""
                 legendaryMatches = loadedLight.first.sortedWith(
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
                         .thenByDescending { it.date }
@@ -987,6 +1028,9 @@ fun JojoTvApp() {
         try {
             val loadedAll = repository.loadLegendaryWithIndividual(token)
             individualMatches = loadedAll.second
+            individualMatchesError = if (repository.individualMatchesEndpointMissing) {
+                "A TV já está pronta para exibir lutas individuais, mas falta publicar no backend a rota autenticada /api/tv/matches com os registros aprovados na Oracle."
+            } else ""
             val rows = loadedAll.first
                 .sortedWith(
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
@@ -995,6 +1039,7 @@ fun JojoTvApp() {
                 ).let(legendarySeen::stamp)
             legendaryMatches = rows
             legendaryEvents = emptyMap()
+            if (individualMatchesError.isNotBlank()) legendaryError = individualMatchesError
 
             val resolved = linkedMapOf<String, LibraryEvent>()
             val failures = mutableListOf<String>()
@@ -1181,6 +1226,7 @@ fun JojoTvApp() {
                     onSurprise = { surprise(libraryEvents.toList()) },
                     legendaryMatches = legendaryMatches,
                     legendaryEvents = legendaryEvents,
+                    individualMatchesError = individualMatchesError,
                     onPlayLegendary = { match -> playLegendary(match, legendaryEvents[match.id]) },
                     onOpenLegendaryEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                 )
@@ -1323,6 +1369,23 @@ fun JojoTvApp() {
                 onOpenPpv = { selectedScheduleEvent = null; destination = Destination.STORE; selectedProduct = productWithCover(it) },
                 onOpenOfficial = { openOfficialPage(it) },
                 onDismiss = { selectedScheduleEvent = null },
+            )
+        }
+        pendingPlayerHelp?.let { help ->
+            ProviderHelpDialog(
+                provider = help.source.provider,
+                title = help.title,
+                onOpen = {
+                    pendingPlayerHelp = null
+                    playEvent(
+                        help.event,
+                        help.source,
+                        help.title,
+                        startMillis = help.startMillis,
+                        skipProviderHelp = true,
+                    )
+                },
+                onDismiss = { pendingPlayerHelp = null },
             )
         }
         selectedSourceSelection?.let { pending ->
@@ -1752,12 +1815,15 @@ private fun NewsScreen(
     onSurprise: () -> Unit,
     legendaryMatches: List<LegendaryMatch>,
     legendaryEvents: Map<String, LibraryEvent>,
+    individualMatchesError: String,
     onPlayLegendary: (LegendaryMatch) -> Unit,
     onOpenLegendaryEvent: (LibraryEvent) -> Unit,
 ) {
-    // Só luta com vídeo PRÓPRIO, da mais recentemente adicionada para a mais antiga (independe da data da luta).
+    // Lutas individuais aprovadas: inclui vídeo próprio e trecho vinculado a um show.
     val individualByAdded = remember(legendaryMatches) {
-        legendaryMatches.filter { it.videoMatch != null }.sortedByDescending { it.addedAtMillis }
+        legendaryMatches
+            .filter { it.hasIndividualVideoPlayback() }
+            .sortedWith(compareByDescending<LegendaryMatch> { it.addedAtMillis }.thenByDescending { it.date })
     }
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
@@ -1818,6 +1884,7 @@ private fun NewsScreen(
             }
         }
         if (refreshMessage.isNotBlank()) StatusLine(refreshMessage)
+        if (contentType == 1 && individualMatchesError.isNotBlank()) StatusLine(individualMatchesError)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
             if (contentType == 0) {
                 if (latest.isEmpty()) {
@@ -1856,7 +1923,13 @@ private fun NewsScreen(
                         )
                     }
                 } else if (latestFights.isEmpty()) {
-                    item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta individual com vídeo encontrada. Conecte a TV à conta e toque em ATUALIZAR ACERVO.") }
+                    item {
+                        EmptyRail(
+                            if (refreshing) "Carregando as lutas individuais…"
+                            else if (individualMatchesError.isNotBlank()) "A lista de lutas individuais aguarda a integração autenticada com a Oracle."
+                            else "Nenhuma luta individual aprovada com vídeo foi encontrada. Conecte a TV à conta e atualize o acervo."
+                        )
+                    }
                 }
             }
             if (upcoming.isNotEmpty()) {
@@ -2040,19 +2113,21 @@ private fun LegendaryScreen(
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
-        return if (event != null) {
+        return if (match.hasIndividualVideoPlayback()) {
+            "LUTA INDIVIDUAL"
+        } else if (event != null) {
             event.brand.ifBlank { event.show }.ifBlank { if (event.isPpv) "PPV" else "OUTROS" }
         } else {
-            if (match.videoMatch != null) "LUTA INDIVIDUAL" else "PPV"
+            "PPV"
         }
     }
 
-    // Nunca mostrar uma nota sem uma fonte efetiva para abrir o vídeo.
+    // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
     val playableMatches = remember(matches, eventsByMatch) {
         matches.filter { match ->
-            match.videoMatch != null ||
-                match.videoShow != null ||
-                eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true
+            match.hasIndividualVideoPlayback() ||
+                (!match.individual && (match.videoShow != null ||
+                    eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true))
         }
     }
     val companyOptions = remember(playableMatches) {
@@ -2073,8 +2148,8 @@ private fun LegendaryScreen(
     val filteredMatches = remember(ratedMatches, selectedBrand, selectedVideoType, eventsByMatch, searchTokens) {
         ratedMatches.filter { match ->
             (selectedVideoType == "TODAS" ||
-                (selectedVideoType == "LUTAS INDIVIDUAIS" && match.videoMatch != null) ||
-                (selectedVideoType == "SHOW COMPLETO" && match.videoMatch == null)) &&
+                (selectedVideoType == "LUTAS INDIVIDUAIS" && match.hasIndividualVideoPlayback()) ||
+                (selectedVideoType == "SHOW COMPLETO" && !match.hasIndividualVideoPlayback())) &&
                 (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
                 (searchTokens.isEmpty() || run {
                     val event = eventsByMatch[match.id]
@@ -2308,7 +2383,7 @@ private fun LegendaryFightRow(
     onOpenEvent: (LibraryEvent) -> Unit,
 ) {
     val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
-    val hasIndividualVideo = match.videoMatch != null
+    val hasIndividualVideo = match.hasIndividualVideoPlayback()
     val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
     val dateLabel = runCatching {
         val parts = match.date.split('-')
@@ -2733,6 +2808,46 @@ private fun ScheduleEventDetail(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FocusAction("FECHAR", compact = true, onClick = onDismiss)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderHelpDialog(
+    provider: String,
+    title: String,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val okRu = provider.equals("okru", true) || provider.equals("ok.ru", true)
+    ModalScrim(onDismiss) {
+        Column(
+            Modifier.fillMaxWidth(0.78f).heightIn(max = 560.dp)
+                .clip(RoundedCornerShape(22.dp)).background(Panel).padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            androidx.tv.material3.Text(
+                if (okRu) "ANTES DE ABRIR · OK.RU" else "ANTES DE ABRIR · BILIBILI",
+                color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp,
+            )
+            androidx.tv.material3.Text(title, color = White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            if (okRu) {
+                androidx.tv.material3.Text("CONTROLE DO PLAYER", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                androidx.tv.material3.Text("• AZUL liga ou desliga o MOUSE grande", color = White, fontSize = 17.sp)
+                androidx.tv.material3.Text("• Use as SETAS para levar o ponteiro até a engrenagem ⚙ do OK.ru; aperte OK para abrir", color = White, fontSize = 17.sp)
+                androidx.tv.material3.Text("• Dentro das configurações, use as SETAS e OK para escolher a qualidade", color = White, fontSize = 17.sp)
+                androidx.tv.material3.Text("• VOLTAR fecha a tela cheia ou sai do mouse; AZUL também desliga o mouse", color = Muted, fontSize = 15.sp)
+            } else {
+                androidx.tv.material3.Text("FECHAR O POP-OUT DO VÍDEO", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                androidx.tv.material3.Text("• AZUL liga ou desliga o MOUSE grande", color = White, fontSize = 17.sp)
+                androidx.tv.material3.Text("• Se o vídeo abrir em pop-out/tela cheia, use as SETAS até o X e aperte OK para fechar", color = White, fontSize = 17.sp)
+                androidx.tv.material3.Text("• Para qualidade, leve o ponteiro até ⚙ / Qualidade no player, caso o controle esteja visível", color = White, fontSize = 17.sp)
+                androidx.tv.material3.Text("• VOLTAR fecha a tela cheia; AZUL desliga o mouse", color = Muted, fontSize = 15.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusAction("CANCELAR", compact = true, onClick = onDismiss)
+                FocusAction("ENTENDI · ABRIR PLAYER", primary = true, onClick = onOpen)
             }
         }
     }

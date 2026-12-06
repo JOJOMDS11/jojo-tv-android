@@ -3,6 +3,10 @@ package com.jojo.tv.data
 import org.json.JSONObject
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
+    @Volatile
+    var individualMatchesEndpointMissing: Boolean = false
+        private set
+
     /**
      * Acervo público contém somente mídia reproduzível. Uma fonte individual de luta
      * também conta, mesmo quando o show completo não tem vídeo.
@@ -724,11 +728,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
      * Rota esperada: GET /api/tv/matches (ainda não existe no backend; sem ela a lista vem vazia, sem erro).
      */
     suspend fun loadIndividualMatches(deviceToken: String): List<Match> {
+        individualMatchesEndpointMissing = false
         if (deviceToken.isBlank()) return emptyList()
         val root = try {
             api.get("${NetworkApi.PPV_API}/api/tv/matches", deviceToken, timeoutSeconds = 25)
         } catch (error: ApiException) {
             if (error.status == 401 || error.status == 403) throw error
+            if (error.status == 404 || error.status == 405) individualMatchesEndpointMissing = true
             return emptyList()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
