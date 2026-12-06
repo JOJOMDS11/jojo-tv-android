@@ -593,7 +593,8 @@ fun PlayerScreen(
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
-    var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    // OK.ru inicia com o cursor visível: play e configurações (⚙ qualidade) ficam acessíveis sem botão azul.
+    var pointerMode by remember(grant.sessionToken) { mutableStateOf(isOkRu) }
     // Test modes: 0 = JS, 1 = OK vira toque, 2 = User-Agent móvel, 3 = teclas passam à WebView.
     var transportMode by remember(grant.sessionToken) { mutableStateOf(0) }
     var transportToast by remember(grant.sessionToken) { mutableStateOf(0 to "") }
@@ -845,7 +846,8 @@ fun PlayerScreen(
             val web = webHolder[0] ?: return@LaunchedEffect
             val root = webRootHolder[0] ?: return@LaunchedEffect
             if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
-            if (pointerMode || webFullscreen || root.width <= 0 || root.height <= 0) return@LaunchedEffect
+            // Não bloquear o autoplay porque o cursor de acessibilidade está ativo.
+            if (webFullscreen || root.width <= 0 || root.height <= 0) return@LaunchedEffect
             web.evalString(transportScript("play"))
             delay(900)
             if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
@@ -1135,6 +1137,19 @@ fun PlayerScreen(
                             }
                             root.addView(cursorView, FrameLayout.LayoutParams(42, 46))
                             pointerViewHolder[0] = cursorView
+                            if (isOkRu && pointerMode) {
+                                // Deixa o cursor pronto desde a abertura. A pessoa pode clicar em Play
+                                // ou navegar até ⚙ para escolher a qualidade sem descobrir a tecla azul.
+                                root.post {
+                                    if (root.width > 0 && root.height > 0) {
+                                        pointerX = root.width / 2f
+                                        pointerY = root.height / 2f
+                                        cursorView.translationX = pointerX - 5f
+                                        cursorView.translationY = pointerY - 3f
+                                        cursorView.visibility = View.VISIBLE
+                                    }
+                                }
+                            }
                             root
                         },
                         update = {
@@ -1211,7 +1226,8 @@ fun PlayerScreen(
         if (hintVisible || pointerMode) {
             androidx.tv.material3.Text(
                 when {
-                    pointerMode -> "MODO CURSOR · SETAS MOVEM · OK CLICA NO PLAY · VOLTAR SAI"
+                    pointerMode && isOkRu -> "CONTROLE OK.ru · SETAS MOVEM · OK SELECIONA · ⚙ QUALIDADE · VOLTAR SAI"
+                    pointerMode -> "MODO CURSOR · SETAS MOVEM · OK CLICA · VOLTAR SAI"
                     overlaysVisible && isOkRu -> "OK = pausar/continuar · ← → = voltar/avançar 10s · MENU, INFO ou AMARELO limpa a tela"
                     overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o cursor · MENU, INFO ou AMARELO limpa a tela"
                     else -> "Tela limpa · AZUL ou segure ↓ para mover o cursor e clicar no Play"
