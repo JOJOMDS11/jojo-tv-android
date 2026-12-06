@@ -160,63 +160,24 @@ private const val AUTO_START_VIDEO_JS = """
 (function () {
   var w = window;
   var state = w.__jojoAutoPlayState;
-  if (state && typeof state.scan === 'function') {
-    state.scan();
-    return;
+
+  function isElement(node) {
+    return !!node && node.nodeType === 1;
   }
 
-  state = {
-    scan: null,
-    queued: false,
-    videoListeners: new WeakSet()
-  };
-  w.__jojoAutoPlayState = state;
-
-  function isDomain(host, domain) {
-    return host === domain || host.endsWith('.' + domain);
-  }
-
-  function enableFrameAutoplay(frame) {
-    if (!frame || !frame.isConnected) return;
+  function allowFrame(frame) {
+    if (!frame || frame.__jojoAutoplayAllowed) return;
     try {
       frame.setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
       frame.setAttribute('allowfullscreen', 'true');
+      frame.__jojoAutoplayAllowed = true;
     } catch (_) {}
-
-    var raw = frame.getAttribute('src') || '';
-    if (!raw || frame.__jojoAutoplaySource === raw) return;
-
-    var next = raw;
-    try {
-      var url = new URL(raw, document.baseURI);
-      var host = (url.hostname || '').toLowerCase();
-      var supported =
-        isDomain(host, 'ok.ru') ||
-        isDomain(host, 'bilibili.tv') ||
-        isDomain(host, 'youtube.com') ||
-        isDomain(host, 'youtube-nocookie.com') ||
-        host === 'youtu.be' ||
-        isDomain(host, 'dailymotion.com') ||
-        host === 'dai.ly' ||
-        isDomain(host, 'vk.com') ||
-        isDomain(host, 'vkvideo.ru') ||
-        isDomain(host, 'vk.ru') ||
-        isDomain(host, 'youku.com');
-
-      if (supported && url.searchParams.get('autoplay') !== '1') {
-        url.searchParams.set('autoplay', '1');
-        next = url.href;
-      }
-    } catch (_) {}
-
-    frame.__jojoAutoplaySource = next;
-    if (next !== raw) {
-      try { frame.setAttribute('src', next); } catch (_) {}
-    }
+    // Não altera o src do iframe: recarregar uma transmissão que já abriu
+    // pode duplicar a sessão do provedor e causar travamentos.
   }
 
-  function videoSourceKey(video) {
-    var parts = [video.currentSrc || '', video.getAttribute('src') || ''];
+  function sourceKey(video) {
+    var parts = [video.getAttribute('src') || ''];
     var sources = video.querySelectorAll('source');
     for (var i = 0; i < sources.length; i++) {
       parts.push(sources[i].getAttribute('src') || '');
@@ -226,6 +187,7 @@ private const val AUTO_START_VIDEO_JS = """
 
   function startVideo(video) {
     if (!video || !video.isConnected || video.__jojoHasPlayed) return;
+
     try {
       video.autoplay = true;
       video.playsInline = true;
@@ -245,7 +207,7 @@ private const val AUTO_START_VIDEO_JS = """
       if (!video.paused) video.__jojoHasPlayed = true;
     }
 
-    function attemptMutedFallback() {
+    function mutedFallback() {
       var wasMuted = video.muted;
       if (wasMuted) {
         video.__jojoPlayPending = false;
@@ -253,15 +215,13 @@ private const val AUTO_START_VIDEO_JS = """
       }
       try {
         video.muted = true;
-        var mutedPromise = video.play();
-        if (mutedPromise && typeof mutedPromise.then === 'function') {
-          mutedPromise.then(function () {
+        var fallback = video.play();
+        if (fallback && typeof fallback.then === 'function') {
+          fallback.then(function () {
             clearPending();
-            if (!wasMuted) {
-              w.setTimeout(function () {
-                if (!video.paused) video.muted = false;
-              }, 800);
-            }
+            w.setTimeout(function () {
+              if (!wasMuted && !video.paused) video.muted = false;
+            }, 800);
           }).catch(function () {
             video.__jojoPlayPending = false;
           });
@@ -274,28 +234,28 @@ private const val AUTO_START_VIDEO_JS = """
     }
 
     try {
-      var promise = video.play();
-      if (promise && typeof promise.then === 'function') {
-        promise.then(clearPending).catch(attemptMutedFallback);
+      var attempt = video.play();
+      if (attempt && typeof attempt.then === 'function') {
+        attempt.then(clearPending).catch(mutedFallback);
       } else {
         w.setTimeout(clearPending, 1000);
       }
     } catch (_) {
-      attemptMutedFallback();
+      mutedFallback();
     }
   }
 
   function prepareVideo(video) {
     if (!video || !video.isConnected) return;
-    var sourceKey = videoSourceKey(video);
-    if (video.__jojoSourceKey !== sourceKey) {
-      video.__jojoSourceKey = sourceKey;
+    var key = sourceKey(video);
+    if (video.__jojoSourceKey !== key) {
+      video.__jojoSourceKey = key;
       video.__jojoHasPlayed = false;
       video.__jojoPlayPending = false;
     }
 
-    if (!state.videoListeners.has(video)) {
-      state.videoListeners.add(video);
+    if (!video.__jojoAutoplayListeners) {
+      video.__jojoAutoplayListeners = true;
       video.addEventListener('emptied', function () {
         video.__jojoHasPlayed = false;
         video.__jojoPlayPending = false;
@@ -315,34 +275,61 @@ private const val AUTO_START_VIDEO_JS = """
     startVideo(video);
   }
 
-  function scan() {
-    if (!document.documentElement) return;
-    var frames = document.querySelectorAll('iframe');
-    for (var i = 0; i < frames.length; i++) enableFrameAutoplay(frames[i]);
+  function scanNode(node) {
+    if (!isElement(node)) return;
+    if (node.tagName === 'IFRAME') allowFrame(node);
+    if (node.tagName === 'VIDEO') prepareVideo(node);
 
-    var videos = document.querySelectorAll('video');
-    for (var j = 0; j < videos.length; j++) prepareVideo(videos[j]);
+    if (node.querySelectorAll) {
+      var media = node.querySelectorAll('iframe,video');
+      for (var i = 0; i < media.length; i++) {
+        if (media[i].tagName === 'IFRAME') allowFrame(media[i]);
+        else prepareVideo(media[i]);
+      }
+    }
   }
 
-  function scheduleScan() {
-    if (state.queued) return;
-    state.queued = true;
+  function scan(root) {
+    scanNode(root || document.documentElement);
+  }
+
+  if (state && typeof state.scan === 'function') {
+    state.scan(document.documentElement);
+    return;
+  }
+
+  var queued = false;
+  var pendingNodes = [];
+  function scheduleNodes(nodes) {
+    for (var i = 0; i < nodes.length; i++) {
+      if (isElement(nodes[i])) pendingNodes.push(nodes[i]);
+    }
+    if (queued || !pendingNodes.length) return;
+    queued = true;
     w.setTimeout(function () {
-      state.queued = false;
-      scan();
-    }, 120);
+      queued = false;
+      var batch = pendingNodes;
+      pendingNodes = [];
+      for (var i = 0; i < batch.length; i++) scanNode(batch[i]);
+    }, 80);
   }
 
-  state.scan = scan;
+  state = { scan: scan };
+  w.__jojoAutoPlayState = state;
 
-  // Continua observando a página inteira: uma troca posterior do seletor também
-  // reativa o autoplay, sem reiniciar um vídeo que a pessoa pausou manualmente.
   if (document.documentElement && typeof MutationObserver !== 'undefined') {
     new MutationObserver(function (records) {
       for (var i = 0; i < records.length; i++) {
-        if (records[i].type === 'childList' || records[i].attributeName === 'src') {
-          scheduleScan();
-          return;
+        var record = records[i];
+        if (record.type === 'childList') {
+          scheduleNodes(record.addedNodes);
+        } else if (record.type === 'attributes') {
+          var target = record.target;
+          if (target.tagName === 'IFRAME') allowFrame(target);
+          else if (target.tagName === 'VIDEO') prepareVideo(target);
+          else if (target.tagName === 'SOURCE' && target.parentElement && target.parentElement.tagName === 'VIDEO') {
+            prepareVideo(target.parentElement);
+          }
         }
       }
     }).observe(document.documentElement, {
@@ -353,20 +340,15 @@ private const val AUTO_START_VIDEO_JS = """
     });
   }
 
-  document.addEventListener('change', scheduleScan, true);
+  document.addEventListener('change', function (event) {
+    if (event.target && event.target.tagName === 'SELECT') scan(document.documentElement);
+  }, true);
   document.addEventListener('load', function (event) {
-    if (event.target && event.target.tagName === 'IFRAME') enableFrameAutoplay(event.target);
-    scheduleScan();
+    if (event.target && event.target.tagName === 'IFRAME') allowFrame(event.target);
   }, true);
-  document.addEventListener('loadedmetadata', function (event) {
-    if (event.target && event.target.tagName === 'VIDEO') startVideo(event.target);
-  }, true);
-  document.addEventListener('canplay', function (event) {
-    if (event.target && event.target.tagName === 'VIDEO') startVideo(event.target);
-  }, true);
-  w.addEventListener('pageshow', scheduleScan);
+  w.addEventListener('pageshow', function () { scan(document.documentElement); });
 
-  scan();
+  scan(document.documentElement);
 })();
 """
 
@@ -619,7 +601,7 @@ fun PlayerScreen(
                                 )
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                                settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
                                 // Os players de transmissão usam HTML5; permitir autoplay é essencial
                                 // porque o clique do controle remoto acontece antes de abrir esta WebView.
                                 settings.mediaPlaybackRequiresUserGesture = false
@@ -682,15 +664,7 @@ fun PlayerScreen(
                                         if (!isBilibili) pageLoading = false
                                         view?.requestFocus()
                                         // O player pode inserir o <video> depois do carregamento principal.
-                                        view?.let { web ->
-                                            web.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                            web.postDelayed({
-                                                web.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                            }, 900)
-                                            web.postDelayed({
-                                                web.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                            }, 2200)
-                                        }
+                                        view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
                                         // Mantém o seletor do JOJO WATCH escondido quando a tela limpa está ativa.
                                         if (!overlaysVisibleNow.value) view?.evaluateJavascript(overlayScript(hide = true, focus = false), null)
                                     }
