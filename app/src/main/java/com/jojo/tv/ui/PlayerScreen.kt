@@ -842,14 +842,14 @@ fun PlayerScreen(
         if (grant.type != "iframe" || isBilibili || pageLoading) return@LaunchedEffect
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@LaunchedEffect
         repeat(5) { attempt ->
-            delay(if (attempt == 0) 3500L else 4500L)
+            delay(if (attempt == 0) 900L else 800L)
             val web = webHolder[0] ?: return@LaunchedEffect
             val root = webRootHolder[0] ?: return@LaunchedEffect
             if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
             // Não bloquear o autoplay porque o cursor de acessibilidade está ativo.
             if (webFullscreen || root.width <= 0 || root.height <= 0) return@LaunchedEffect
             web.evalString(transportScript("play"))
-            delay(900)
+            delay(350)
             if (audio.isMusicActive || web.evalString(transportScript("state")) == "playing") return@LaunchedEffect
             val spot = web.evalString(FIND_PLAY_JS).split(',').mapNotNull { it.toFloatOrNull() }
             if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
