@@ -252,4 +252,6 @@ data class LegendaryMatch(
     val videoShow: LibraryVideoSource? = null,
     val watched: Boolean = false,
     val externalOnly: Boolean = false,
+    /** Quando a luta/vídeo foi adicionada ao acervo (backend ou, na falta dele, a 1ª vez que a TV a viu). */
+    val addedAtMillis: Long = 0L,
 )

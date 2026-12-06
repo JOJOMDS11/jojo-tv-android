@@ -781,6 +781,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         videoShow = showSource,
                         watched = row.optBoolean("watched", false),
                         externalOnly = row.optBoolean("externalOnly", row.optBoolean("external_only", false)),
+                        addedAtMillis = parsePpvTimestamp(
+                            firstNonBlank(
+                                row, "approvedAt", "approved_at", "addedAt", "added_at", "linkedAt", "linked_at",
+                                "videoAddedAt", "video_added_at", "createdAt", "created_at", "updatedAt", "updated_at",
+                            )
+                        ) ?: 0L,
                     )
                 )
             }

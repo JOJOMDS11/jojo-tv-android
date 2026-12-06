@@ -83,6 +83,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.jojo.tv.data.AppUpdate
 import com.jojo.tv.data.AppUpdater
 import com.jojo.tv.data.FightCardMatch
+import com.jojo.tv.data.LegendarySeenStore
 import com.jojo.tv.data.eventDayKey
 import com.jojo.tv.data.hasStartedAt
 import com.jojo.tv.data.hasEndedAt
@@ -205,6 +206,7 @@ private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATC
 @Composable
 fun JojoTvApp() {
     val context = LocalContext.current
+    val legendarySeen = remember { LegendarySeenStore(context) }
     val repository = remember { LibraryRepository() }
     val pairingRepository = remember { PairingRepository() }
     val vault = remember { TokenVault(context) }
@@ -940,7 +942,7 @@ fun JojoTvApp() {
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
                         .thenByDescending { it.date }
                         .thenBy { it.label }
-                )
+                ).let(legendarySeen::stamp)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { /* sem lutas nesta tela; o Explorar mostra o erro */ }
@@ -967,7 +969,7 @@ fun JojoTvApp() {
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
                         .thenByDescending { it.date }
                         .thenBy { it.label }
-                )
+                ).let(legendarySeen::stamp)
             legendaryMatches = rows
             legendaryEvents = emptyMap()
 
@@ -1730,7 +1732,10 @@ private fun NewsScreen(
     onPlayLegendary: (LegendaryMatch) -> Unit,
     onOpenLegendaryEvent: (LibraryEvent) -> Unit,
 ) {
-    val legendaryPlayable = remember(legendaryMatches, legendaryEvents) { playableLegendary(legendaryMatches, legendaryEvents) }
+    // Só luta com vídeo PRÓPRIO, da mais recentemente adicionada para a mais antiga (independe da data da luta).
+    val individualByAdded = remember(legendaryMatches) {
+        legendaryMatches.filter { it.videoMatch != null }.sortedByDescending { it.addedAtMillis }
+    }
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
     var contentType by remember { mutableStateOf(0) }
     val recentEvents = remember(events.size, catalogRevision) {
@@ -1803,30 +1808,32 @@ private fun NewsScreen(
                     }
                 }
             } else {
-                if (latestFights.isEmpty()) {
-                    if (legendaryPlayable.isEmpty()) {
-                        item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta individual com vídeo encontrada. Conecte a TV à conta e toque em ATUALIZAR ACERVO.") }
-                    } else {
-                        item {
-                            androidx.tv.material3.Text(
-                                "Os shows recentes ainda não trazem lutas separadas · mostrando ${minOf(20, legendaryPlayable.size)} lutas lendárias com vídeo",
-                                color = Muted, fontSize = 13.sp,
-                            )
-                        }
-                        items(legendaryPlayable.take(20), key = { "news-legend-${it.id}" }) { match ->
-                            LegendaryFightRow(
-                                match = match,
-                                event = legendaryEvents[match.id],
-                                onPlay = { onPlayLegendary(match) },
-                                onOpenEvent = { event -> onOpenLegendaryEvent(event) },
-                            )
-                        }
-                    }
-                } else {
-                    item { androidx.tv.material3.Text("${latestFights.size} lutas individuais vinculadas a shows com vídeo", color = Muted, fontSize = 13.sp) }
+                if (latestFights.isNotEmpty()) {
+                    item { androidx.tv.material3.Text("${latestFights.size} lutas individuais vinculadas a shows recentes", color = Muted, fontSize = 13.sp) }
                     items(latestFights, key = { "news-fight-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { ref ->
                         NewsFightRow(ref) { onPlayFight(ref.event, ref.match) }
                     }
+                }
+                if (individualByAdded.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            androidx.tv.material3.Text("LUTAS INDIVIDUAIS · MAIS RECENTES ADICIONADAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            androidx.tv.material3.Text(
+                                "Ordem de postagem no acervo, não a data da luta: o que acabou de ser adicionado vem primeiro.",
+                                color = Muted, fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    items(individualByAdded.take(30), key = { "news-added-${it.id}" }) { match ->
+                        LegendaryFightRow(
+                            match = match,
+                            event = legendaryEvents[match.id],
+                            onPlay = { onPlayLegendary(match) },
+                            onOpenEvent = { event -> onOpenLegendaryEvent(event) },
+                        )
+                    }
+                } else if (latestFights.isEmpty()) {
+                    item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta individual com vídeo encontrada. Conecte a TV à conta e toque em ATUALIZAR ACERVO.") }
                 }
             }
             if (upcoming.isNotEmpty()) {

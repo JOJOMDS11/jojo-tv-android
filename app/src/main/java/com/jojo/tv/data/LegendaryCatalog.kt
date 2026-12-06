@@ -106,6 +106,7 @@ fun mergeLegendaryRatings(
                     videoShow = old.videoShow ?: candidate.videoShow,
                     watched = old.watched || candidate.watched,
                     externalOnly = old.externalOnly && candidate.externalOnly,
+                    addedAtMillis = maxOf(old.addedAtMillis, candidate.addedAtMillis),
                 )
             }
         } else if (exact.isEmpty() && output.none { it.id == candidate.id }) {
