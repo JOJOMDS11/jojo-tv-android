@@ -158,49 +158,183 @@ private fun overlayScript(hide: Boolean, focus: Boolean): String =
  */
 private const val AUTO_START_VIDEO_JS = """
 (function () {
-  if (window.__jojoAutoStartTimer) return;
-  var attempts = 0;
-  function startVideos() {
-    // A permissão de autoplay também precisa chegar aos players dentro de iframes.
-    var frames = document.querySelectorAll('iframe');
-    for (var f = 0; f < frames.length; f++) {
-      try {
-        frames[f].setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
-        frames[f].setAttribute('allowfullscreen', 'true');
-      } catch (_) {}
-    }
-    var videos = document.querySelectorAll('video');
-    for (var i = 0; i < videos.length; i++) {
-      var video = videos[i];
-      video.autoplay = true;
-      video.playsInline = true;
-      if (video.paused || video.readyState < 2) {
-        try {
-          var play = video.play();
-          if (play && play.catch) {
-            play.catch(function () {
-              try {
-                video.muted = true;
-                var mutedPlay = video.play();
-                if (mutedPlay && mutedPlay.then) {
-                  mutedPlay.then(function () {
-                    window.setTimeout(function () { video.muted = false; }, 800);
-                  }).catch(function () {});
-                }
-              } catch (_) {}
-            });
-          }
-        } catch (_) {}
+  var w = window;
+  var state = w.__jojoAutoPlayState;
+  if (state && typeof state.scan === 'function') {
+    state.scan();
+    return;
+  }
+
+  state = {
+    scan: null,
+    queued: false,
+    videoListeners: new WeakSet()
+  };
+  w.__jojoAutoPlayState = state;
+
+  function isDomain(host, domain) {
+    return host === domain || host.endsWith('.' + domain);
+  }
+
+  function enableFrameAutoplay(frame) {
+    if (!frame || !frame.isConnected) return;
+    try {
+      frame.setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
+      frame.setAttribute('allowfullscreen', 'true');
+    } catch (_) {}
+
+    var raw = frame.getAttribute('src') || '';
+    if (!raw || frame.__jojoAutoplaySource === raw) return;
+
+    var next = raw;
+    try {
+      var url = new URL(raw, document.baseURI);
+      var host = (url.hostname || '').toLowerCase();
+      var supported =
+        isDomain(host, 'ok.ru') ||
+        isDomain(host, 'bilibili.tv') ||
+        isDomain(host, 'youtube.com') ||
+        isDomain(host, 'youtube-nocookie.com') ||
+        host === 'youtu.be' ||
+        isDomain(host, 'dailymotion.com') ||
+        host === 'dai.ly' ||
+        isDomain(host, 'vk.com') ||
+        isDomain(host, 'vkvideo.ru') ||
+        isDomain(host, 'vk.ru') ||
+        isDomain(host, 'youku.com');
+
+      if (supported && url.searchParams.get('autoplay') !== '1') {
+        url.searchParams.set('autoplay', '1');
+        next = url.href;
       }
-    }
-    attempts++;
-    if (attempts >= 24 || Array.prototype.some.call(videos, function (v) { return !v.paused && v.readyState >= 2; })) {
-      window.clearInterval(window.__jojoAutoStartTimer);
-      window.__jojoAutoStartTimer = null;
+    } catch (_) {}
+
+    frame.__jojoAutoplaySource = next;
+    if (next !== raw) {
+      try { frame.setAttribute('src', next); } catch (_) {}
     }
   }
-  startVideos();
-  window.__jojoAutoStartTimer = window.setInterval(startVideos, 750);
+
+  function startVideo(video) {
+    if (!video || !video.isConnected) return;
+    try {
+      video.autoplay = true;
+      video.playsInline = true;
+      video.setAttribute('autoplay', '');
+      video.setAttribute('playsinline', '');
+    } catch (_) {}
+
+    if (!video.paused && video.readyState >= 2) return;
+    if (video.__jojoPlayPending) return;
+    video.__jojoPlayPending = true;
+
+    function clearPending() {
+      video.__jojoPlayPending = false;
+    }
+
+    function attemptMutedFallback() {
+      if (video.muted) {
+        clearPending();
+        return;
+      }
+      try {
+        video.muted = true;
+        var mutedPromise = video.play();
+        if (mutedPromise && typeof mutedPromise.then === 'function') {
+          mutedPromise.then(clearPending).catch(clearPending);
+        } else {
+          w.setTimeout(clearPending, 1000);
+        }
+      } catch (_) {
+        clearPending();
+      }
+    }
+
+    try {
+      var promise = video.play();
+      if (promise && typeof promise.then === 'function') {
+        promise.then(clearPending).catch(attemptMutedFallback);
+      } else {
+        w.setTimeout(clearPending, 1000);
+      }
+    } catch (_) {
+      attemptMutedFallback();
+    }
+  }
+
+  function prepareVideo(video) {
+    if (!video || !video.isConnected) return;
+    if (!state.videoListeners.has(video)) {
+      state.videoListeners.add(video);
+      video.addEventListener('emptied', function () {
+        video.__jojoPlayPending = false;
+      });
+      video.addEventListener('loadstart', function () {
+        video.__jojoPlayPending = false;
+      });
+      video.addEventListener('loadedmetadata', function () { startVideo(video); });
+      video.addEventListener('loadeddata', function () { startVideo(video); });
+      video.addEventListener('canplay', function () { startVideo(video); });
+      video.addEventListener('playing', function () {
+        video.__jojoPlayPending = false;
+      });
+    }
+    startVideo(video);
+  }
+
+  function scan() {
+    if (!document.documentElement) return;
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) enableFrameAutoplay(frames[i]);
+
+    var videos = document.querySelectorAll('video');
+    for (var j = 0; j < videos.length; j++) prepareVideo(videos[j]);
+  }
+
+  function scheduleScan() {
+    if (state.queued) return;
+    state.queued = true;
+    w.setTimeout(function () {
+      state.queued = false;
+      scan();
+    }, 120);
+  }
+
+  state.scan = scan;
+
+  // Continua observando a página inteira: o seletor pode trocar o iframe/vídeo
+  // muito depois do carregamento inicial do evento.
+  if (document.documentElement && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(function (records) {
+      for (var i = 0; i < records.length; i++) {
+        if (records[i].type === 'childList' || records[i].attributeName === 'src') {
+          scheduleScan();
+          return;
+        }
+      }
+    }).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src']
+    });
+  }
+
+  // Selectores nativos podem mudar a fonte sem substituir o documento.
+  document.addEventListener('change', scheduleScan, true);
+  document.addEventListener('load', function (event) {
+    if (event.target && event.target.tagName === 'IFRAME') enableFrameAutoplay(event.target);
+    scheduleScan();
+  }, true);
+  document.addEventListener('loadedmetadata', function (event) {
+    if (event.target && event.target.tagName === 'VIDEO') startVideo(event.target);
+  }, true);
+  document.addEventListener('canplay', function (event) {
+    if (event.target && event.target.tagName === 'VIDEO') startVideo(event.target);
+  }, true);
+  w.addEventListener('pageshow', scheduleScan);
+
+  scan();
 })();
 """
 
