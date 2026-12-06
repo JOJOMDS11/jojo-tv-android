@@ -161,6 +161,14 @@ private const val AUTO_START_VIDEO_JS = """
   if (window.__jojoAutoStartTimer) return;
   var attempts = 0;
   function startVideos() {
+    // A permissão de autoplay também precisa chegar aos players dentro de iframes.
+    var frames = document.querySelectorAll('iframe');
+    for (var f = 0; f < frames.length; f++) {
+      try {
+        frames[f].setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
+        frames[f].setAttribute('allowfullscreen', 'true');
+      } catch (_) {}
+    }
     var videos = document.querySelectorAll('video');
     for (var i = 0; i < videos.length; i++) {
       var video = videos[i];
