@@ -215,8 +215,17 @@ private const val AUTO_START_VIDEO_JS = """
     }
   }
 
+  function videoSourceKey(video) {
+    var parts = [video.currentSrc || '', video.getAttribute('src') || ''];
+    var sources = video.querySelectorAll('source');
+    for (var i = 0; i < sources.length; i++) {
+      parts.push(sources[i].getAttribute('src') || '');
+    }
+    return parts.join('|');
+  }
+
   function startVideo(video) {
-    if (!video || !video.isConnected) return;
+    if (!video || !video.isConnected || video.__jojoHasPlayed) return;
     try {
       video.autoplay = true;
       video.playsInline = true;
@@ -224,29 +233,43 @@ private const val AUTO_START_VIDEO_JS = """
       video.setAttribute('playsinline', '');
     } catch (_) {}
 
-    if (!video.paused && video.readyState >= 2) return;
+    if (!video.paused && video.readyState >= 2) {
+      video.__jojoHasPlayed = true;
+      return;
+    }
     if (video.__jojoPlayPending) return;
     video.__jojoPlayPending = true;
 
     function clearPending() {
       video.__jojoPlayPending = false;
+      if (!video.paused) video.__jojoHasPlayed = true;
     }
 
     function attemptMutedFallback() {
-      if (video.muted) {
-        clearPending();
+      var wasMuted = video.muted;
+      if (wasMuted) {
+        video.__jojoPlayPending = false;
         return;
       }
       try {
         video.muted = true;
         var mutedPromise = video.play();
         if (mutedPromise && typeof mutedPromise.then === 'function') {
-          mutedPromise.then(clearPending).catch(clearPending);
+          mutedPromise.then(function () {
+            clearPending();
+            if (!wasMuted) {
+              w.setTimeout(function () {
+                if (!video.paused) video.muted = false;
+              }, 800);
+            }
+          }).catch(function () {
+            video.__jojoPlayPending = false;
+          });
         } else {
           w.setTimeout(clearPending, 1000);
         }
       } catch (_) {
-        clearPending();
+        video.__jojoPlayPending = false;
       }
     }
 
@@ -264,18 +287,28 @@ private const val AUTO_START_VIDEO_JS = """
 
   function prepareVideo(video) {
     if (!video || !video.isConnected) return;
+    var sourceKey = videoSourceKey(video);
+    if (video.__jojoSourceKey !== sourceKey) {
+      video.__jojoSourceKey = sourceKey;
+      video.__jojoHasPlayed = false;
+      video.__jojoPlayPending = false;
+    }
+
     if (!state.videoListeners.has(video)) {
       state.videoListeners.add(video);
       video.addEventListener('emptied', function () {
+        video.__jojoHasPlayed = false;
         video.__jojoPlayPending = false;
       });
       video.addEventListener('loadstart', function () {
+        video.__jojoHasPlayed = false;
         video.__jojoPlayPending = false;
       });
       video.addEventListener('loadedmetadata', function () { startVideo(video); });
       video.addEventListener('loadeddata', function () { startVideo(video); });
       video.addEventListener('canplay', function () { startVideo(video); });
       video.addEventListener('playing', function () {
+        video.__jojoHasPlayed = true;
         video.__jojoPlayPending = false;
       });
     }
@@ -302,8 +335,8 @@ private const val AUTO_START_VIDEO_JS = """
 
   state.scan = scan;
 
-  // Continua observando a página inteira: o seletor pode trocar o iframe/vídeo
-  // muito depois do carregamento inicial do evento.
+  // Continua observando a página inteira: uma troca posterior do seletor também
+  // reativa o autoplay, sem reiniciar um vídeo que a pessoa pausou manualmente.
   if (document.documentElement && typeof MutationObserver !== 'undefined') {
     new MutationObserver(function (records) {
       for (var i = 0; i < records.length; i++) {
@@ -320,7 +353,6 @@ private const val AUTO_START_VIDEO_JS = """
     });
   }
 
-  // Selectores nativos podem mudar a fonte sem substituir o documento.
   document.addEventListener('change', scheduleScan, true);
   document.addEventListener('load', function (event) {
     if (event.target && event.target.tagName === 'IFRAME') enableFrameAutoplay(event.target);
