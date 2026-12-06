@@ -22,9 +22,11 @@ Com depuração USB/rede habilitada, conecte a TV ao computador. No Chrome do co
 
 ## Uso do autoplay e da qualidade
 
-Ao abrir o vídeo, o app tenta iniciar a reprodução automaticamente. Se o embed não iniciar após as tentativas, o cursor virtual aparece sozinho sobre o player; use as setas até **Play** e pressione **OK**. A mensagem na tela também explica esse fallback.
+Ao abrir o vídeo, o app tenta iniciar a reprodução automaticamente. Se o embed não iniciar, o app ativa automaticamente o modo de navegação, sem mostrar cursor. Use as setas do controle para percorrer os controles do OK.ru e pressione **OK** para selecionar **Play**.
 
-Quando o autoplay funcionar, o cursor não aparece e a tela continua limpa. Para abrir o cursor manualmente, aperte **AZUL**; mova até o ícone de engrenagem do player OK.ru e pressione **OK** para abrir as opções de qualidade. A lista é fornecida pelo próprio OK.ru e pode variar por vídeo; o app não tem uma API confirmada para escolher a qualidade diretamente.
+Para mudar a qualidade, aperte **AZUL** para entrar no modo de navegação (ou sair dele). Use **↑ / ↓ / ← / →** para chegar à engrenagem, pressione **OK** para abrir as configurações e navegue até a qualidade desejada. **VOLTAR** fecha o modo de navegação sem fechar o vídeo; **AZUL** também sai. Fora desse modo, **← / →** continuam fazendo busca de 10 segundos e **OK** pausa/continua.
+
+Nesse modo, o app entrega os eventos originais do controle diretamente à WebView do OK.ru, em vez de desenhar cursor ou simular toques. O foco e as opções disponíveis dependem de como o próprio player expõe seus controles; um elemento que o OK.ru não torne focável pode não responder ao D-pad. Por isso, a navegação e a troca de qualidade ainda precisam ser confirmadas em uma TV física.
 
 ## Controles do Bilibili na Android TV
 
