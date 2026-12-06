@@ -1490,8 +1490,8 @@ fun PlayerScreen(
                                 post { requestFocus() }
                             }
                             root.addView(web)
+                            val cursorDensity = webContext.resources.displayMetrics.density
                             val cursorView = object : View(webContext) {
-                                private val density = webContext.resources.displayMetrics.density
                                 private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     color = android.graphics.Color.WHITE
                                     style = Paint.Style.FILL
@@ -1499,16 +1499,16 @@ fun PlayerScreen(
                                 private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                     color = android.graphics.Color.BLACK
                                     style = Paint.Style.STROKE
-                                    strokeWidth = 5f * density
+                                    strokeWidth = 5f * cursorDensity
                                 }
                                 private val arrow = Path().apply {
-                                    moveTo(8f * density, 5f * density)
-                                    lineTo(8f * density, 58f * density)
-                                    lineTo(23f * density, 43f * density)
-                                    lineTo(38f * density, 69f * density)
-                                    lineTo(52f * density, 61f * density)
-                                    lineTo(37f * density, 36f * density)
-                                    lineTo(61f * density, 36f * density)
+                                    moveTo(8f * cursorDensity, 5f * cursorDensity)
+                                    lineTo(8f * cursorDensity, 58f * cursorDensity)
+                                    lineTo(23f * cursorDensity, 43f * cursorDensity)
+                                    lineTo(38f * cursorDensity, 69f * cursorDensity)
+                                    lineTo(52f * cursorDensity, 61f * cursorDensity)
+                                    lineTo(37f * cursorDensity, 36f * cursorDensity)
+                                    lineTo(61f * cursorDensity, 36f * cursorDensity)
                                     close()
                                 }
                                 override fun onDraw(canvas: Canvas) {
@@ -1520,11 +1520,11 @@ fun PlayerScreen(
                                 isClickable = false
                                 isFocusable = false
                                 visibility = View.GONE
-                                elevation = 100f * density
+                                elevation = 100f * cursorDensity
                             }
                             root.addView(
                                 cursorView,
-                                FrameLayout.LayoutParams((76f * density).toInt(), (88f * density).toInt()),
+                                FrameLayout.LayoutParams((76f * cursorDensity).toInt(), (88f * cursorDensity).toInt()),
                             )
                             pointerViewHolder[0] = cursorView
                             root
