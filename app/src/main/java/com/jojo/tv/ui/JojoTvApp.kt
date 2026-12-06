@@ -887,13 +887,19 @@ fun JojoTvApp() {
                     accountMessage = "Acessos sincronizados. ${mine.size} PPV(s) confirmado(s)."
                 }
             } catch (error: ApiException) {
-                if (error.status == 401) {
-                    accountMessage = "Esta TV foi substituída por outro aparelho. Conecte-a novamente se quiser usá-la."
+                if (error.status == 401 && error.code == "TV_DEVICE_INVALID") {
+                    accountMessage = "O backend confirmou que o vínculo desta TV foi revogado ou expirou. Conecte-a novamente."
                     ownedProducts.clear()
                     if (!deviceToken.isNullOrBlank()) disconnectThisTv()
                     break
                 } else if (error.status == 404 || error.status == 405) {
                     accountMessage = "O JOJO WATCH ainda aguarda a ativação da API de TV na JOJOVendas."
+                } else if (error.status == 401 || error.status == 503) {
+                    // A falha de uma consulta Oracle/PPV não é prova de que o device token
+                    // foi revogado. Preserve o token local e tente novamente no próximo ciclo.
+                    accountMessage = error.message.ifBlank {
+                        "Não foi possível validar a conta agora. O vínculo desta TV foi preservado."
+                    }
                 }
             } catch (error: Exception) {
                 if (ownedProducts.isEmpty()) accountMessage = error.message ?: "Não foi possível consultar os PPVs comprados."
@@ -980,10 +986,14 @@ fun JojoTvApp() {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: ApiException) {
-            legendaryError = when (error.status) {
-                401 -> "A sessão JOJO desta TV expirou. Conecte-a novamente."
-                404, 405 -> "O backend ainda precisa instalar a rota /api/tv/legendary."
-                else -> error.message ?: "Não foi possível consultar as lutas lendárias."
+            legendaryError = when {
+                error.code == "TV_DEVICE_INVALID" ->
+                    "O backend informou que o vínculo desta TV foi revogado ou expirou. Confira a conexão da TV."
+                error.status == 401 || error.status == 503 ->
+                    error.message.ifBlank { "A Oracle não conseguiu validar esta consulta. O vínculo da TV foi preservado." }
+                error.status == 404 || error.status == 405 ->
+                    "O backend ainda precisa instalar a rota /api/tv/legendary."
+                else -> error.message.ifBlank { "Não foi possível consultar as lutas lendárias." }
             }
         } catch (error: Exception) {
             legendaryError = error.message ?: "Não foi possível carregar as lutas lendárias."
