@@ -39,6 +39,8 @@ class MainActivity : ComponentActivity() {
     // A Activity vê a tecla antes de qualquer view, então MENU/INFO/AMARELO funcionam mesmo com o foco
     // dentro da WebView ou do PlayerView. Só age enquanto há um player aberto; ignora tecla segurada (repeatCount > 0).
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val cursor = PlayerCursorKeys.onKey
+        if (cursor != null && cursor(event)) return true
         val toggle = PlayerOverlayKeys.onToggle
         if (toggle != null && event.keyCode in PlayerOverlayKeys.keyCodes) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) toggle()
