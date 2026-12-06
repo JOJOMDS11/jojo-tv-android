@@ -1948,9 +1948,11 @@ private fun LegendaryScreen(
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
-        return event?.brand?.ifBlank { event.show }?.ifBlank {
-            if (event.isPpv) "PPV" else "OUTROS"
-        } ?: if (match.videoMatch != null) "LUTA INDIVIDUAL" else "PPV"
+        return if (event != null) {
+            event.brand.ifBlank { event.show }.ifBlank { if (event.isPpv) "PPV" else "OUTROS" }
+        } else {
+            if (match.videoMatch != null) "LUTA INDIVIDUAL" else "PPV"
+        }
     }
 
     // Nunca mostrar uma nota sem uma fonte efetiva para abrir o vídeo.
