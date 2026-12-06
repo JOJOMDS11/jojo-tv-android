@@ -2032,6 +2032,7 @@ private fun LegendaryScreen(
     var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedYear by remember { mutableStateOf(0) }
     var selectedSource by remember { mutableStateOf("TODAS") }
+    var selectedVideoType by remember { mutableStateOf("TODAS") }
     var searchDraft by remember { mutableStateOf("") }
     var appliedSearch by remember { mutableStateOf("") }
     var pageIndex by remember { mutableStateOf(0) }
@@ -2069,9 +2070,12 @@ private fun LegendaryScreen(
     val searchTokens = remember(appliedSearch) {
         normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
     }
-    val filteredMatches = remember(ratedMatches, selectedBrand, eventsByMatch, searchTokens) {
+    val filteredMatches = remember(ratedMatches, selectedBrand, selectedVideoType, eventsByMatch, searchTokens) {
         ratedMatches.filter { match ->
-            (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
+            (selectedVideoType == "TODAS" ||
+                (selectedVideoType == "LUTAS INDIVIDUAIS" && match.videoMatch != null) ||
+                (selectedVideoType == "SHOW COMPLETO" && match.videoMatch == null)) &&
+                (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
                 (searchTokens.isEmpty() || run {
                     val event = eventsByMatch[match.id]
                     val searchable = normalizeSearch(
@@ -2090,7 +2094,7 @@ private fun LegendaryScreen(
         filteredMatches.drop(safePage * 6).take(6)
     }
 
-    LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedSource, appliedSearch) {
+    LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedSource, selectedVideoType, appliedSearch) {
         pageIndex = 0
     }
     // Pesquisa ao vivo: aplica sozinha logo depois de parar de digitar.
@@ -2114,7 +2118,7 @@ private fun LegendaryScreen(
                 .take(6).map { it.second }
         }
     }
-    val anyFilter = selectedCompany != "TODAS" || selectedBrand != "TODAS" || selectedSource != "TODAS" || selectedYear != 0
+    val anyFilter = selectedCompany != "TODAS" || selectedBrand != "TODAS" || selectedSource != "TODAS" || selectedVideoType != "TODAS" || selectedYear != 0
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -2135,6 +2139,13 @@ private fun LegendaryScreen(
                     "company" -> FilterPickerDialog("COMPANHIA", companyOptions, selectedCompany, { selectedCompany = it; picker = "" }, { picker = "" })
                     "brand" -> FilterPickerDialog("BRAND / PPV", brandOptions, selectedBrand, { selectedBrand = it; picker = "" }, { picker = "" })
                     "source" -> FilterPickerDialog("FONTE DA NOTA", listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), selectedSource, { selectedSource = it; picker = "" }, { picker = "" })
+                    "video" -> FilterPickerDialog(
+                        "TIPO DE VÍDEO",
+                        listOf("TODAS", "LUTAS INDIVIDUAIS", "SHOW COMPLETO"),
+                        selectedVideoType,
+                        { selectedVideoType = it; picker = "" },
+                        { picker = "" },
+                    )
                     "year" -> FilterPickerDialog(
                         "ANO", listOf("TODOS") + yearOptions.map { it.toString() },
                         if (selectedYear == 0) "TODOS" else selectedYear.toString(),
@@ -2191,10 +2202,11 @@ private fun LegendaryScreen(
                         FocusAction("COMPANHIA · $selectedCompany", selected = selectedCompany != "TODAS", compact = true) { picker = "company" }
                         FocusAction("BRAND · $selectedBrand", selected = selectedBrand != "TODAS", compact = true) { picker = "brand" }
                         FocusAction("NOTA · $selectedSource", selected = selectedSource != "TODAS", compact = true) { picker = "source" }
+                        FocusAction("VÍDEO · $selectedVideoType", selected = selectedVideoType != "TODAS", compact = true) { picker = "video" }
                         FocusAction("ANO · ${if (selectedYear == 0) "TODOS" else selectedYear.toString()}", selected = selectedYear != 0, compact = true) { picker = "year" }
                         if (anyFilter) {
                             FocusAction("LIMPAR FILTROS", compact = true) {
-                                selectedCompany = "TODAS"; selectedBrand = "TODAS"; selectedSource = "TODAS"; selectedYear = 0
+                                selectedCompany = "TODAS"; selectedBrand = "TODAS"; selectedSource = "TODAS"; selectedVideoType = "TODAS"; selectedYear = 0
                             }
                         }
                     }
