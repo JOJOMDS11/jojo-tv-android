@@ -653,10 +653,16 @@ private const val BILIBILI_NAV_JS = """
   }
   if (cmd === 'next') return move(1);
   if (cmd === 'prev') return move(-1);
-  if (cmd === 'kind') { var current = focused(); return seekTarget(current) ? 'slider' : (current ? 'control' : 'none'); }
+  if (cmd === 'kind') {
+    var current = focused();
+    if (!current) return 'none';
+    if (seekTarget(current)) return 'slider';
+    return S.active && S.active.isConnected ? 'control' : 'native';
+  }
   if (cmd === 'activate') {
     var active = focused();
     if (!active) return 'none';
+    if (active.tagName === 'IFRAME') return 'native';
     if (seekTarget(active)) return 'slider';
     try { active.click(); return 'activated:' + label(active); } catch (_) { return 'none'; }
   }
@@ -820,6 +826,11 @@ fun PlayerScreen(
         web.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, meta))
         web.dispatchKeyEvent(KeyEvent(now, now + 1, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, meta))
     }
+    fun dispatchBilibiliKey(web: WebView, keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        web.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        web.dispatchKeyEvent(KeyEvent(now, now + 1, KeyEvent.ACTION_UP, keyCode, 0))
+    }
     fun setBilibiliNavMode(enabled: Boolean) {
         bilibiliNavMode = enabled
         hintVisible = true
@@ -972,6 +983,7 @@ fun PlayerScreen(
                                 "control" -> web.evaluateJavascript(
                                     bilibiliNavScript(if (direction > 0) "next" else "prev"), null
                                 )
+                                "native" -> dispatchBilibiliKey(web, event.keyCode)
                                 else -> web.evaluateJavascript(transportScript("seek", step)) { result ->
                                     if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
                                         refreshTransportBar(web, kick = true)
@@ -983,8 +995,9 @@ fun PlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         web.evaluateJavascript(bilibiliNavScript("activate")) { raw ->
-                            if (raw?.trim('"') == "none") {
-                                web.evaluateJavascript(transportScript("toggle")) { result ->
+                            when (raw?.trim('"')) {
+                                "native" -> dispatchBilibiliKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
+                                "none" -> web.evaluateJavascript(transportScript("toggle")) { result ->
                                     if (result?.trim('"') == "play-requested" || result?.trim('"') == "pause-requested") {
                                         refreshTransportBar(web, kick = true)
                                     }
