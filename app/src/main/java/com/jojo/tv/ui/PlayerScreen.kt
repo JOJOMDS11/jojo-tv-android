@@ -983,7 +983,10 @@ fun PlayerScreen(
                                 "control" -> web.evaluateJavascript(
                                     bilibiliNavScript(if (direction > 0) "next" else "prev"), null
                                 )
-                                "native" -> dispatchBilibiliKey(web, event.keyCode)
+                                "native" -> dispatchBilibiliKey(
+                                    web,
+                                    if (direction > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT,
+                                )
                                 else -> web.evaluateJavascript(transportScript("seek", step)) { result ->
                                     if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
                                         refreshTransportBar(web, kick = true)
