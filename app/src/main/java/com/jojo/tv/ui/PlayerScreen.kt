@@ -1,6 +1,8 @@
 package com.jojo.tv.ui
 
 import android.app.Activity
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -13,13 +15,19 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +56,11 @@ import kotlinx.coroutines.delay
  */
 object PlayerOverlayKeys {
     @Volatile var onToggle: (() -> Unit)? = null
-    val keyCodes: Set<Int> = setOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_YELLOW)
+    @Volatile var onCursorToggle: (() -> Unit)? = null
+    @Volatile var onCursorKey: ((Int) -> Boolean)? = null
+    val keyCodes: Set<Int> = setOf(
+        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_YELLOW, KeyEvent.KEYCODE_PROG_BLUE,
+    )
 }
 
 /**
@@ -192,6 +204,9 @@ fun PlayerScreen(
     }
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
+    val cursorEnabled = remember(grant.sessionToken) { mutableStateOf(false) }
+    val cursorX = remember(grant.sessionToken) { mutableStateOf(0.5f) }
+    val cursorY = remember(grant.sessionToken) { mutableStateOf(0.5f) }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
@@ -246,7 +261,47 @@ fun PlayerScreen(
     }
     DisposableEffect(grant.sessionToken) {
         PlayerOverlayKeys.onToggle = { overlaysVisible = !overlaysVisible }
-        onDispose { PlayerOverlayKeys.onToggle = null }
+        PlayerOverlayKeys.onCursorToggle = {
+            cursorEnabled.value = !cursorEnabled.value
+            if (cursorEnabled.value) overlaysVisible = true
+        }
+        PlayerOverlayKeys.onCursorKey = { keyCode ->
+            if (!cursorEnabled.value || grant.type != "iframe") {
+                false
+            } else {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { cursorX.value = (cursorX.value - 0.035f).coerceAtLeast(0f); true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { cursorX.value = (cursorX.value + 0.035f).coerceAtMost(1f); true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { cursorY.value = (cursorY.value - 0.035f).coerceAtLeast(0f); true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { cursorY.value = (cursorY.value + 0.035f).coerceAtMost(1f); true }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        val web = webHolder[0]
+                        if (web != null) {
+                            val x = (cursorX.value * web.width).coerceIn(1f, (web.width - 1).coerceAtLeast(1).toFloat())
+                            val y = (cursorY.value * web.height).coerceIn(1f, (web.height - 1).coerceAtLeast(1).toFloat())
+                            val down = SystemClock.uptimeMillis()
+                            web.requestFocus()
+                            web.requestFocusFromTouch()
+                            MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0).also { event ->
+                                web.dispatchTouchEvent(event)
+                                event.recycle()
+                            }
+                            MotionEvent.obtain(down, down + 40, MotionEvent.ACTION_UP, x, y, 0).also { event ->
+                                web.dispatchTouchEvent(event)
+                                event.recycle()
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        onDispose {
+            PlayerOverlayKeys.onToggle = null
+            PlayerOverlayKeys.onCursorToggle = null
+            PlayerOverlayKeys.onCursorKey = null
+        }
     }
     LaunchedEffect(overlaysVisible) {
         if (firstRun) {
@@ -263,7 +318,7 @@ fun PlayerScreen(
         delay(4000)
         hintVisible = false
     }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         when (grant.type) {
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
@@ -454,10 +509,29 @@ fun PlayerScreen(
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
+            androidx.tv.material3.Text(
+                if (cursorEnabled.value) "⚙ QUALIDADE · CURSOR ATIVO" else "⚙ QUALIDADE",
+                color = Color.White,
+                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(Color(0xCC080812))
+                    .clickable { cursorEnabled.value = true }.focusable()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+        if (cursorEnabled.value && grant.type == "iframe") {
+            Box(
+                Modifier.align(Alignment.TopStart)
+                    .offset(x = maxWidth * cursorX.value - 10.dp, y = maxHeight * cursorY.value - 10.dp)
+                    .size(20.dp).clip(CircleShape)
+                    .background(Color(0xCC00BFFF))
+                    .border(2.dp, Color.White, CircleShape),
+            )
         }
         if (hintVisible) {
             androidx.tv.material3.Text(
-                if (overlaysVisible) "Aperte MENU, INFO ou AMARELO para limpar a tela" else "Tela limpa · aperte MENU, INFO ou AMARELO para mostrar os controles",
+                if (cursorEnabled.value) "CURSOR ATIVO · setas movem · OK clica · AZUL desliga"
+                else if (overlaysVisible) "MENU/INFO limpa a tela · AZUL ativa o cursor para fechar avisos e escolher qualidade"
+                else "Tela limpa · MENU/INFO mostram os controles · AZUL ativa o cursor",
                 color = Color.White,
                 fontSize = 14.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)

@@ -1703,16 +1703,17 @@ private fun NewsScreen(
             .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
             .toList()
     }
-    val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
-        value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList(), withCard) }
+    val fightIndex by produceState(ExploreIndex(), events.size, catalogRevision) {
+        // Lutas próprias podem ser adicionadas depois do show e não devem sumir do filtro
+        // só porque a data original do evento ficou fora da janela de novidades.
+        value = withContext(Dispatchers.Default) { buildExploreIndex(events, emptyList(), withCard) }
     }
     val latest = recentEvents.filter { it.availableVideoSources().isNotEmpty() }.take(24)
     val latestFights = remember(fightIndex) {
         fightIndex.fights
-            .filter {
-                it.event.thumbnail.isNotBlank() &&
-                    (it.match.sources.isNotEmpty() || it.event.availableVideoSources().isNotEmpty())
-            }
+            // “Lutas individuais” significa que tocar abre o vídeo da luta, sem exigir
+            // que a pessoa procure o combate dentro do show completo.
+            .filter { it.solo && it.event.thumbnail.isNotBlank() }
             .sortedWith(compareByDescending<FightRef> { it.event.addedAtMillis }.thenByDescending { it.event.date })
             .take(40)
     }
@@ -1761,9 +1762,9 @@ private fun NewsScreen(
                 }
             } else {
                 if (latestFights.isEmpty()) {
-                    item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhuma luta com vídeo de show encontrado neste período.") }
+                    item { EmptyRail(if (refreshing) "Carregando as lutas individuais…" else "Nenhum vídeo individual de luta foi encontrado no acervo.") }
                 } else {
-                    item { androidx.tv.material3.Text("${latestFights.size} lutas individuais vinculadas a shows com vídeo", color = Muted, fontSize = 13.sp) }
+                    item { androidx.tv.material3.Text("${latestFights.size} lutas com vídeo individual", color = Muted, fontSize = 13.sp) }
                     items(latestFights, key = { "news-fight-${it.event.company}-${it.event.id}-${it.match.id}-${it.match.title}" }) { ref ->
                         NewsFightRow(ref) { onPlayFight(ref.event, ref.match) }
                     }
@@ -1942,6 +1943,7 @@ private fun LegendaryScreen(
     var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedYear by remember { mutableStateOf(0) }
     var selectedSource by remember { mutableStateOf("TODAS") }
+    var selectedVideo by remember { mutableStateOf("TODAS") }
     var searchDraft by remember { mutableStateOf("") }
     var appliedSearch by remember { mutableStateOf("") }
     var pageIndex by remember { mutableStateOf(0) }
@@ -1978,9 +1980,12 @@ private fun LegendaryScreen(
     val searchTokens = remember(appliedSearch) {
         normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
     }
-    val filteredMatches = remember(ratedMatches, selectedBrand, eventsByMatch, searchTokens) {
+    val filteredMatches = remember(ratedMatches, selectedBrand, selectedVideo, eventsByMatch, searchTokens) {
         ratedMatches.filter { match ->
-            (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
+            (selectedVideo == "TODAS" ||
+                (selectedVideo == "INDIVIDUAIS" && match.videoMatch != null) ||
+                (selectedVideo == "SHOW" && match.videoMatch == null)) &&
+                (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
                 (searchTokens.isEmpty() || run {
                     val event = eventsByMatch[match.id]
                     val searchable = normalizeSearch(
@@ -2082,6 +2087,16 @@ private fun LegendaryScreen(
                             compact = true,
                             onClick = { selectedSource = source },
                         )
+                    }
+                }
+            }
+            item {
+                androidx.tv.material3.Text("TIPO DE VÍDEO", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("TODAS" to "TODOS OS VÍDEOS", "INDIVIDUAIS" to "SÓ LUTAS INDIVIDUAIS", "SHOW" to "SHOW COMPLETO").forEach { (value, label) ->
+                        item(key = "legend-video-$value") {
+                            FocusAction(label, selected = selectedVideo == value, compact = true, onClick = { selectedVideo = value })
+                        }
                     }
                 }
             }

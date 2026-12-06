@@ -41,9 +41,14 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val toggle = PlayerOverlayKeys.onToggle
         if (toggle != null && event.keyCode in PlayerOverlayKeys.keyCodes) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) toggle()
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (event.keyCode == KeyEvent.KEYCODE_PROG_BLUE) PlayerOverlayKeys.onCursorToggle?.invoke()
+                else toggle()
+            }
             return true
         }
+        val cursorKey = PlayerOverlayKeys.onCursorKey
+        if (cursorKey != null && event.action == KeyEvent.ACTION_DOWN && cursorKey(event.keyCode)) return true
         return super.dispatchKeyEvent(event)
     }
 }
