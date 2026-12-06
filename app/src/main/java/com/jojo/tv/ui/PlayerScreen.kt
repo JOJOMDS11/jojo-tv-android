@@ -998,8 +998,10 @@ fun PlayerScreen(
                             when (raw?.trim('"')) {
                                 "native" -> dispatchBilibiliKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
                                 "none" -> web.evaluateJavascript(transportScript("toggle")) { result ->
-                                    if (result?.trim('"') == "play-requested" || result?.trim('"') == "pause-requested") {
-                                        refreshTransportBar(web, kick = true)
+                                    when (result?.trim('"')) {
+                                        "play-requested", "pause-requested", "play-error" ->
+                                            refreshTransportBar(web, kick = true)
+                                        "none" -> dispatchBilibiliKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
                                     }
                                 }
                             }
