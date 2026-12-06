@@ -758,6 +758,7 @@ fun PlayerScreen(
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    var bilibiliNavMode by remember(grant.sessionToken) { mutableStateOf(false) }
     var autoplayNeedsClick by remember(grant.sessionToken) { mutableStateOf(false) }
     // Test modes: 0 = JS, 1 = OK vira toque, 2 = User-Agent móvel, 3 = teclas passam à WebView.
     var transportMode by remember(grant.sessionToken) { mutableStateOf(0) }
@@ -803,6 +804,25 @@ fun PlayerScreen(
             cursor.visibility = View.VISIBLE
         } else {
             cursor?.visibility = View.GONE
+        }
+    }
+    fun setBilibiliNavMode(enabled: Boolean) {
+        bilibiliNavMode = enabled
+        hintVisible = true
+        val web = webHolder[0] ?: return
+        if (enabled) {
+            web.postDelayed({
+                if (bilibiliNavMode) {
+                    web.evaluateJavascript(bilibiliNavScript("enter")) { raw ->
+                        if (raw?.trim('"') == "focus:none") {
+                            transportToast = (transportToast.first + 1) to "Não encontrei controles focáveis neste vídeo"
+                        }
+                    }
+                }
+            }, 160)
+        } else {
+            web.evaluateJavascript(bilibiliNavScript("exit"), null)
+            web.requestFocus()
         }
     }
     var cursorBackKeyConsumed by remember(grant.sessionToken) { mutableStateOf(false) }
@@ -867,7 +887,12 @@ fun PlayerScreen(
                 }
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && (event.keyCode == KeyEvent.KEYCODE_PROG_GREEN || event.keyCode == KeyEvent.KEYCODE_PROG_RED)) return@cursorHandler true
-                return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu) != null
+                if (isBilibili && (blueKey || (bilibiliNavMode && event.keyCode in setOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                )))) return@cursorHandler true
+                return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu, isBilibili) != null
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
 
@@ -894,6 +919,72 @@ fun PlayerScreen(
                 return@cursorHandler true
             }
 
+            if (isBilibili && blueKey) {
+                setBilibiliNavMode(!bilibiliNavMode)
+                return@cursorHandler true
+            }
+            if (isBilibili && bilibiliNavMode) {
+                val web = webHolder[0] ?: return@cursorHandler true
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                        cursorBackKeyConsumed = true
+                        setBilibiliNavMode(false)
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        web.evaluateJavascript(bilibiliNavScript("prev"), null)
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        web.evaluateJavascript(bilibiliNavScript("next"), null)
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val direction = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                        val step = 10 * (1 + (event.repeatCount / 4).coerceAtMost(5)) * direction
+                        web.evaluateJavascript(bilibiliNavScript("kind")) { raw ->
+                            if (raw?.trim('"') == "slider") {
+                                web.evaluateJavascript(transportScript("seek", step)) { result ->
+                                    if (result?.trim('"').orEmpty().startsWith("seek-requested:")) {
+                                        refreshTransportBar(web, kick = true)
+                                    }
+                                }
+                            } else {
+                                web.evaluateJavascript(bilibiliNavScript(if (direction > 0) "next" else "prev"), null)
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        web.evaluateJavascript(bilibiliNavScript("activate")) { raw ->
+                            if (raw?.trim('"') == "none") {
+                                web.evaluateJavascript(transportScript("toggle")) { result ->
+                                    if (result?.trim('"') == "play-requested" || result?.trim('"') == "pause-requested") {
+                                        refreshTransportBar(web, kick = true)
+                                    }
+                                }
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                    else -> {
+                        val command = transportKeyFor(event.keyCode, false, true) ?: return@cursorHandler false
+                        if (event.repeatCount == 0 || command.first == "seek") {
+                            val step = if (kotlin.math.abs(command.second) <= 15) {
+                                command.second * (1 + (event.repeatCount / 4).coerceAtMost(5))
+                            } else command.second
+                            web.evaluateJavascript(transportScript(command.first, step)) { raw ->
+                                val result = raw?.trim('"').orEmpty()
+                                if (result == "play-requested" || result == "pause-requested" ||
+                                    result.startsWith("seek-requested:")) {
+                                    refreshTransportBar(web, kick = true)
+                                }
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                }
+            }
             if (blueKey) {
                 setPointerMode(!pointerMode)
                 return@cursorHandler true
@@ -904,7 +995,7 @@ fun PlayerScreen(
             }
             if (!pointerMode) {
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
-                val command = transportKeyFor(event.keyCode, isOkRu) ?: return@cursorHandler false
+                val command = transportKeyFor(event.keyCode, isOkRu, isBilibili) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
                 if (event.repeatCount == 0 || command.first == "seek") {
                     // Segurar ← ou → acelera (10s, 20s, … até 60s); CH± já é pulo de 5 minutos.
@@ -1388,9 +1479,11 @@ fun PlayerScreen(
                     .background(Color(0xF2080812), RoundedCornerShape(14.dp)).padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
-        if (hintVisible || pointerMode) {
+        if (hintVisible || pointerMode || bilibiliNavMode) {
             androidx.tv.material3.Text(
                 when {
+                    bilibiliNavMode -> "BILIBILI · ↑/↓ troca controle · ←/→ busca na barra · OK ativa · AZUL fecha"
+                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL navega controles"
                     pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · SETAS ATÉ PLAY · OK CLICA · ⚙ MUDA QUALIDADE" else "CURSOR · SETAS ATÉ PLAY OU ⚙ QUALIDADE · OK CLICA · AZUL FECHA"
                     overlaysVisible && isOkRu -> "AZUL abre cursor · mova até ⚙ no OK.ru para mudar qualidade · OK pausa/continua"
                     overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o cursor · MENU, INFO ou AMARELO limpa a tela"
