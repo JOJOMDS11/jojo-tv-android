@@ -508,13 +508,15 @@ fun PlayerScreen(
                                         if (!isBilibili) pageLoading = false
                                         view?.requestFocus()
                                         // O player pode inserir o <video> depois do carregamento principal.
-                                        view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                        view?.postDelayed({
-                                            view.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                        }, 900)
-                                        view?.postDelayed({
-                                            view.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                        }, 2200)
+                                        view?.let { web ->
+                                            web.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                            web.postDelayed({
+                                                web.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                            }, 900)
+                                            web.postDelayed({
+                                                web.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                            }, 2200)
+                                        }
                                         // Mantém o seletor do JOJO WATCH escondido quando a tela limpa está ativa.
                                         if (!overlaysVisibleNow.value) view?.evaluateJavascript(overlayScript(hide = true, focus = false), null)
                                     }
