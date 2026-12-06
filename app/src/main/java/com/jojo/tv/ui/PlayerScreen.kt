@@ -33,7 +33,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -148,6 +152,50 @@ private const val OVERLAY_JS = """
 private fun overlayScript(hide: Boolean, focus: Boolean): String =
     OVERLAY_JS.replace("__HIDE__", hide.toString()).replace("__FOCUS__", focus.toString())
 
+/**
+ * Alguns players entregam a página antes de montar o elemento HTML5. Tenta iniciar
+ * automaticamente o vídeo da própria página; o WebView continua sem extrair URLs.
+ */
+private const val AUTO_START_VIDEO_JS = """
+(function () {
+  if (window.__jojoAutoStartTimer) return;
+  var attempts = 0;
+  function startVideos() {
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) {
+      var video = videos[i];
+      video.autoplay = true;
+      video.playsInline = true;
+      if (video.paused || video.readyState < 2) {
+        try {
+          var play = video.play();
+          if (play && play.catch) {
+            play.catch(function () {
+              try {
+                video.muted = true;
+                var mutedPlay = video.play();
+                if (mutedPlay && mutedPlay.then) {
+                  mutedPlay.then(function () {
+                    window.setTimeout(function () { video.muted = false; }, 800);
+                  }).catch(function () {});
+                }
+              } catch (_) {}
+            });
+          }
+        } catch (_) {}
+      }
+    }
+    attempts++;
+    if (attempts >= 24 || Array.prototype.some.call(videos, function (v) { return !v.paused && v.readyState >= 2; })) {
+      window.clearInterval(window.__jojoAutoStartTimer);
+      window.__jojoAutoStartTimer = null;
+    }
+  }
+  startVideos();
+  window.__jojoAutoStartTimer = window.setInterval(startVideos, 750);
+})();
+"""
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -168,6 +216,8 @@ fun PlayerScreen(
     val isOkRu = host == "ok.ru" || host.endsWith(".ok.ru")
     var pageLoading by remember(grant.url) { mutableStateOf(grant.type == "iframe" && !isBilibili) }
     var webError by remember(grant.url) { mutableStateOf("") }
+    var nativeError by remember(grant.url) { mutableStateOf("") }
+    var nativeBuffering by remember(grant.url) { mutableStateOf(true) }
     var webFullscreen by remember(grant.url) { mutableStateOf(false) }
 
     LaunchedEffect(grant.sessionToken) {
@@ -268,6 +318,14 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
                     ExoPlayer.Builder(context).build().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(C.USAGE_MEDIA)
+                                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                                .build(),
+                            true,
+                        )
+                        setHandleAudioBecomingNoisy(true)
                         val itemBuilder = MediaItem.Builder().setUri(grant.url)
                         when (grant.type) {
                             "hls" -> itemBuilder.setMimeType("application/x-mpegURL")
@@ -277,11 +335,51 @@ fun PlayerScreen(
                         }
                         setMediaItem(itemBuilder.build())
                         if (grant.startPositionMillis > 0L) seekTo(grant.startPositionMillis)
-                        playWhenReady = true
                         prepare()
+                        playWhenReady = true
+                        play()
                     }
                 }
-                DisposableEffect(player) { onDispose { player.release() } }
+                DisposableEffect(player) {
+                    val listener = object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            nativeBuffering = playbackState == Player.STATE_BUFFERING ||
+                                playbackState == Player.STATE_IDLE
+                            when (playbackState) {
+                                Player.STATE_READY -> {
+                                    nativeError = ""
+                                    nativeBuffering = false
+                                    // Reassert play after the media becomes ready. This is important
+                                    // for live playlists that report READY after the initial buffer.
+                                    if (!player.isPlaying && player.playWhenReady) player.play()
+                                }
+                                Player.STATE_ENDED -> {
+                                    nativeBuffering = false
+                                    nativeError = "A transmissão terminou."
+                                }
+                            }
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            nativeBuffering = false
+                            nativeError = error.localizedMessage
+                                ?: error.cause?.localizedMessage
+                                ?: "O player não conseguiu iniciar esta transmissão."
+                        }
+                    }
+                    player.addListener(listener)
+                    onDispose {
+                        player.removeListener(listener)
+                        player.release()
+                    }
+                }
+                LaunchedEffect(player) {
+                    // Alguns aparelhos TV perdem o primeiro comando durante a abertura da tela.
+                    delay(350)
+                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                    player.playWhenReady = true
+                    player.play()
+                }
                 LaunchedEffect(player, grant.eventId) {
                     while (true) {
                         delay(10_000L)
@@ -299,12 +397,27 @@ fun PlayerScreen(
                             isFocusableInTouchMode = true
                             post { requestFocus() }
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                            keepScreenOn = true
                             this.player = player
                         }
                     },
                     update = { it.player = player },
                 )
+                if (nativeBuffering && nativeError.isBlank()) {
+                    AndroidView(
+                        modifier = Modifier.align(Alignment.Center).size(42.dp),
+                        factory = { viewContext -> ProgressBar(viewContext).apply { isIndeterminate = true } },
+                    )
+                }
+                if (nativeError.isNotBlank()) {
+                    androidx.tv.material3.Text(
+                        nativeError,
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center).padding(36.dp)
+                            .background(Color(0xDD080812), RoundedCornerShape(12.dp)).padding(20.dp),
+                    )
+                }
             }
             "iframe" -> {
                 val host = runCatching { java.net.URI(grant.url).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -332,7 +445,9 @@ fun PlayerScreen(
                                 )
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                // OK.ru entrega o vídeo por HTML5 e pode usar recursos/cookies de terceiros.
+                                settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                                // Os players de transmissão usam HTML5; permitir autoplay é essencial
+                                // porque o clique do controle remoto acontece antes de abrir esta WebView.
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
@@ -391,6 +506,15 @@ fun PlayerScreen(
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         if (!isBilibili) pageLoading = false
+                                        view?.requestFocus()
+                                        // O player pode inserir o <video> depois do carregamento principal.
+                                        view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                        view?.postDelayed({
+                                            view.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                        }, 900)
+                                        view?.postDelayed({
+                                            view.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                        }, 2200)
                                         // Mantém o seletor do JOJO WATCH escondido quando a tela limpa está ativa.
                                         if (!overlaysVisibleNow.value) view?.evaluateJavascript(overlayScript(hide = true, focus = false), null)
                                     }
@@ -420,6 +544,7 @@ fun PlayerScreen(
                                     }
                                 }
                                 loadUrl(grant.url)
+                                post { requestFocus() }
                             }
                             root.addView(web)
                             root
