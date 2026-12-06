@@ -2104,10 +2104,12 @@ private fun LegendaryScreen(
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
-        return if (event != null) {
+        return if (match.videoMatch != null || (match.individual && match.videoShow != null && match.startSec > 0)) {
+            "LUTA INDIVIDUAL"
+        } else if (event != null) {
             event.brand.ifBlank { event.show }.ifBlank { if (event.isPpv) "PPV" else "OUTROS" }
         } else {
-            if (match.videoMatch != null || (match.individual && match.videoShow != null && match.startSec > 0)) "LUTA INDIVIDUAL" else "PPV"
+            "PPV"
         }
     }
 
@@ -2375,7 +2377,7 @@ private fun LegendaryFightRow(
     onOpenEvent: (LibraryEvent) -> Unit,
 ) {
     val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
-    val hasIndividualVideo = match.videoMatch != null || (match.individual && match.startSec > 0)
+    val hasIndividualVideo = match.videoMatch != null || (match.individual && match.videoShow != null && match.startSec > 0)
     val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
     val dateLabel = runCatching {
         val parts = match.date.split('-')
