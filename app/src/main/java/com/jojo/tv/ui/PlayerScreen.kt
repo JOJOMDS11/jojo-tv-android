@@ -957,7 +957,7 @@ fun PlayerScreen(
     val host = remember(grant.url) { runCatching { java.net.URI(grant.url).host?.lowercase().orEmpty() }.getOrDefault("") }
     val isBilibili = host == "bilibili.tv" || host.endsWith(".bilibili.tv")
     val isOkRu = host == "ok.ru" || host.endsWith(".ok.ru")
-    var pageLoading by remember(grant.url) { mutableStateOf(grant.type == "iframe" && !isBilibili) }
+    var pageLoading by remember(grant.url) { mutableStateOf(grant.type == "iframe") }
     var webError by remember(grant.url) { mutableStateOf("") }
     var nativeError by remember(grant.url) { mutableStateOf("") }
     var nativeBuffering by remember(grant.url) { mutableStateOf(true) }
@@ -1447,7 +1447,7 @@ fun PlayerScreen(
     }
     // Tenta autoplay por alguns segundos. Se o OK.ru exigir um gesto humano, deixa o cursor pronto no botão real.
     LaunchedEffect(grant.url, pageLoading) {
-        if (grant.type != "iframe" || isBilibili || pageLoading) return@LaunchedEffect
+        if (grant.type != "iframe" || pageLoading) return@LaunchedEffect
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val web = webHolder[0] ?: return@LaunchedEffect
         val root = webRootHolder[0] ?: return@LaunchedEffect
@@ -1465,7 +1465,7 @@ fun PlayerScreen(
             }
         }
 
-        repeat(5) { attempt ->
+        repeat(7) { attempt ->
             delay(if (attempt == 0) 900L else 800L)
             if (webFullscreen || pointerMode || okRuNavMode) return@LaunchedEffect
             val state = web.evalString(transportScript("state"))
@@ -1668,7 +1668,7 @@ fun PlayerScreen(
                                 webRootHolder[0] = root
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        if (!isBilibili) pageLoading = newProgress < 100
+                                        pageLoading = newProgress < 100
                                     }
 
                                     override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
@@ -1707,15 +1707,13 @@ fun PlayerScreen(
                                 }
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                        if (!isBilibili) {
-                                            pageLoading = true
-                                            webError = ""
-                                        }
+                                        pageLoading = true
+                                        webError = ""
                                         diagnosticStatusNow.value("LOADING")
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
-                                        if (!isBilibili) pageLoading = false
+                                        pageLoading = false
                                         diagnosticStatusNow.value("PAGE_LOADED")
                                         view?.requestFocus()
                                         // O player pode inserir o <video> depois do carregamento principal.
