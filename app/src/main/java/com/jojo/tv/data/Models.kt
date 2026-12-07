@@ -230,6 +230,10 @@ data class PlaybackGrant(
     val sessionToken: String = "",
     val eventId: String = "",
     val startPositionMillis: Long = 0L,
+    val company: String = "",
+    val eventDate: String = "",
+    val matchId: String = "",
+    val matchTitle: String = "",
 )
 
 data class ApiResult<T>(val value: T? = null, val error: String? = null) {
