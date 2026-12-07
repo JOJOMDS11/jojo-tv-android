@@ -678,10 +678,171 @@ private const val BILIBILI_NAV_JS = """
 })(__CMD__);
 """;
 
+/** Teclas do controle remoto no menu de qualidade OK.ru. */
+private const val OKRU_QUALITY_NAV_JS = """
+(function (command) {
+  var w = window;
+  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null });
+  var qualityText = /(?:\bauto\b|\bdata\s*saving\b|\b\d{3,4}\s*p\b|\boriginal\b)/i;
+
+  function roots() {
+    var out = [document], seen = [];
+    while (out.length && seen.length < 40) {
+      var root = out.shift();
+      if (!root || seen.indexOf(root) >= 0) continue;
+      seen.push(root);
+      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.shadowRoot) out.push(el.shadowRoot);
+        if (el.tagName === 'IFRAME') {
+          try {
+            if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument);
+          } catch (_) {}
+        }
+      }
+    }
+    return seen;
+  }
+
+  function label(el) {
+    if (!el) return '';
+    var value = (el.getAttribute && (
+      el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-value')
+    )) || '';
+    if (!value) value = el.innerText || el.textContent || '';
+    return String(value).replace(/\s+/g, ' ').trim();
+  }
+
+  function visible(el) {
+    if (!el || !el.isConnected || el.disabled || el.getAttribute('aria-hidden') === 'true') return false;
+    var doc = el.ownerDocument || document, view = doc.defaultView || w, style;
+    try { style = view.getComputedStyle(el); } catch (_) { return false; }
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) === 0) return false;
+    var rect = el.getBoundingClientRect();
+    return rect.width >= 18 && rect.height >= 10 && rect.right > 0 && rect.bottom > 0 &&
+      rect.left < (view.innerWidth || 99999) && rect.top < (view.innerHeight || 99999);
+  }
+
+  function interactive(el) {
+    if (!el) return false;
+    if (el.matches('button,a[href],[role="menuitem"],[role="option"],[role="radio"],[tabindex],li')) return true;
+    try { return (el.ownerDocument.defaultView || w).getComputedStyle(el).cursor === 'pointer'; }
+    catch (_) { return false; }
+  }
+
+  function options() {
+    var out = [];
+    roots().forEach(function (root) {
+      if (!root.querySelectorAll) return;
+      var nodes = root.querySelectorAll(
+        'button,a[href],[role="menuitem"],[role="option"],[role="radio"],[tabindex],li,' +
+        '[class*="quality"],[class*="resolution"],[class*="option"],[class*="item"],div,span'
+      );
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i], text = label(el);
+        if (!visible(el) || !interactive(el) || text.length > 54 || !qualityText.test(text)) continue;
+        var rect = el.getBoundingClientRect();
+        if (rect.height > 88 || rect.width > (w.innerWidth || 99999) * 0.9) continue;
+        var duplicate = out.some(function (old) {
+          var oldRect = old.getBoundingClientRect();
+          return label(old) === text &&
+            Math.abs(oldRect.top - rect.top) < 2 &&
+            Math.abs(oldRect.left - rect.left) < 2 &&
+            Math.abs(oldRect.width - rect.width) < 4 &&
+            Math.abs(oldRect.height - rect.height) < 4;
+        });
+        if (!duplicate) out.push(el);
+      }
+    });
+    out.sort(function (a, b) {
+      var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
+      return Math.abs(ar.top - br.top) > 3 ? ar.top - br.top : ar.left - br.left;
+    });
+    return out;
+  }
+
+  function selectedIndex(list) {
+    if (S.active && list.indexOf(S.active) >= 0) return list.indexOf(S.active);
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      var state = (el.getAttribute('aria-selected') || '') + ' ' +
+        (el.getAttribute('aria-checked') || '') + ' ' +
+        (el.getAttribute('aria-current') || '') + ' ' + (el.className || '');
+      if (/true|active|selected|checked|current|focused/i.test(String(state))) return i;
+    }
+    var active = list.findIndex(function (el) {
+      return el === (el.ownerDocument || document).activeElement;
+    });
+    return active;
+  }
+
+  function reveal(el) {
+    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); }
+    catch (_) { try { el.scrollIntoView(false); } catch (__) {} }
+    var parent = el.parentElement;
+    while (parent && parent !== el.ownerDocument.documentElement) {
+      var view = parent.ownerDocument.defaultView || w, style;
+      try { style = view.getComputedStyle(parent); } catch (_) { style = null; }
+      if (style && /(auto|scroll|overlay)/.test(style.overflowY + ' ' + style.overflow)) {
+        var item = el.getBoundingClientRect(), box = parent.getBoundingClientRect();
+        if (item.top < box.top) parent.scrollTop -= box.top - item.top;
+        else if (item.bottom > box.bottom) parent.scrollTop += item.bottom - box.bottom;
+      }
+      parent = parent.parentElement;
+    }
+  }
+
+  function currentOptions() {
+    var list = options();
+    return list.length >= 2 ? list : [];
+  }
+
+  if (command === 'up' || command === 'down') {
+    var list = currentOptions();
+    if (!list.length) return 'none';
+    var current = selectedIndex(list);
+    var next = current < 0
+      ? (command === 'down' ? 0 : list.length - 1)
+      : Math.max(0, Math.min(list.length - 1, current + (command === 'down' ? 1 : -1)));
+    var target = list[next];
+    try {
+      if (target.tabIndex < 0) target.setAttribute('tabindex', '-1');
+      target.focus({ preventScroll: true });
+    } catch (_) { try { target.focus(); } catch (__) {} }
+    S.active = target;
+    reveal(target);
+    return 'moved:' + label(target).slice(0, 42);
+  }
+
+  if (command === 'activate') {
+    var list = currentOptions();
+    if (!list.length) return 'none';
+    var index = selectedIndex(list);
+    if (index < 0) index = 0;
+    var target = list[index];
+    try {
+      if (target.tabIndex < 0) target.setAttribute('tabindex', '-1');
+      target.focus({ preventScroll: true });
+      reveal(target);
+      target.click();
+      S.active = null;
+      return 'activated:' + label(target).slice(0, 42);
+    } catch (_) { return 'none'; }
+  }
+  return 'none';
+})(__CMD__);
+""";
+
+private fun okRuQualityNavScript(command: String): String =
+    OKRU_QUALITY_NAV_JS.replace("__CMD__", "'" + command + "'")
+
 private fun bilibiliNavScript(command: String): String =
     BILIBILI_NAV_JS.replace("__CMD__", "'" + command + "'")
 
 /** Estado mostrado na barra de controle própria (posição/duração em segundos). */
+private const val OKRU_CURSOR_SCALE = 0.42f
+
 private data class TransportInfo(val position: Int, val duration: Int, val paused: Boolean, val label: String)
 
 private fun formatClock(totalSeconds: Int): String {
@@ -815,14 +976,31 @@ fun PlayerScreen(
         if (enabled && cursor != null && root != null && root.width > 0 && root.height > 0) {
             pointerX = root.width / 2f
             pointerY = root.height / 2f
-            cursor.translationX = pointerX - 8f * pointerDensity
-            cursor.translationY = pointerY - 5f * pointerDensity
+            cursor.translationX = pointerX - (8f * OKRU_CURSOR_SCALE) * pointerDensity
+            cursor.translationY = pointerY - (5f * OKRU_CURSOR_SCALE) * pointerDensity
             cursor.visibility = View.VISIBLE
             cursor.elevation = 100f * pointerDensity
             cursor.bringToFront()
         } else {
             cursor?.visibility = View.GONE
         }
+    }
+    fun moveVirtualPointer(keyCode: Int, repeatCount: Int) {
+        val root = webRootHolder[0] ?: return
+        val cursor = pointerViewHolder[0] ?: return
+        val step = (root.width.coerceAtLeast(root.height) * 0.035f).coerceIn(24f, 72f)
+        val multiplier = if (repeatCount > 0) 1.35f else 1f
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> pointerY -= step * multiplier
+            KeyEvent.KEYCODE_DPAD_DOWN -> pointerY += step * multiplier
+            KeyEvent.KEYCODE_DPAD_LEFT -> pointerX -= step * multiplier
+            KeyEvent.KEYCODE_DPAD_RIGHT -> pointerX += step * multiplier
+        }
+        pointerX = pointerX.coerceIn(4f, (root.width - 4).coerceAtLeast(4).toFloat())
+        pointerY = pointerY.coerceIn(4f, (root.height - 4).coerceAtLeast(4).toFloat())
+        cursor.translationX = pointerX - (8f * OKRU_CURSOR_SCALE) * pointerDensity
+        cursor.translationY = pointerY - (5f * OKRU_CURSOR_SCALE) * pointerDensity
+        cursor.bringToFront()
     }
     fun dispatchBilibiliTab(web: WebView, backwards: Boolean) {
         val now = SystemClock.uptimeMillis()
@@ -875,6 +1053,32 @@ fun PlayerScreen(
     var cursorBackKeyConsumed by remember(grant.sessionToken) { mutableStateOf(false) }
     val fullscreenViewHolder = remember { arrayOfNulls<View>(1) }
     val fullscreenCallbackHolder = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
+    fun clickVirtualPointer(): Boolean {
+        val web = webHolder[0] ?: return false
+        val root = webRootHolder[0] ?: return false
+        val target = fullscreenViewHolder[0] ?: web
+        val rootLocation = IntArray(2)
+        val targetLocation = IntArray(2)
+        root.getLocationOnScreen(rootLocation)
+        target.getLocationOnScreen(targetLocation)
+        val localX = (pointerX + rootLocation[0] - targetLocation[0])
+            .coerceIn(1f, (target.width - 1).coerceAtLeast(1).toFloat())
+        val localY = (pointerY + rootLocation[1] - targetLocation[1])
+            .coerceIn(1f, (target.height - 1).coerceAtLeast(1).toFloat())
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0)
+        val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, localX, localY, 0)
+        try {
+            target.requestFocus()
+            target.dispatchTouchEvent(down)
+            target.dispatchTouchEvent(up)
+        } finally {
+            down.recycle()
+            up.recycle()
+        }
+        autoplayNeedsClick = false
+        return true
+    }
     val exitWebFullscreen = {
         val root = webRootHolder[0]
         fullscreenViewHolder[0]?.let { view -> root?.removeView(view) }
@@ -1109,53 +1313,40 @@ fun PlayerScreen(
                 KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_LEFT,
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    val root = webRootHolder[0] ?: return@cursorHandler true
-                    val cursor = pointerViewHolder[0] ?: return@cursorHandler true
-                    val step = (root.width.coerceAtLeast(root.height) * 0.035f).coerceIn(24f, 72f)
-                    val multiplier = if (event.repeatCount > 0) 1.35f else 1f
-                    when (event.keyCode) {
-                        KeyEvent.KEYCODE_DPAD_UP -> pointerY -= step * multiplier
-                        KeyEvent.KEYCODE_DPAD_DOWN -> pointerY += step * multiplier
-                        KeyEvent.KEYCODE_DPAD_LEFT -> pointerX -= step * multiplier
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> pointerX += step * multiplier
+                    val web = webHolder[0] ?: return@cursorHandler true
+                    if (isOkRu && event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
+                        val command = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) "up" else "down"
+                        web.evaluateJavascript(okRuQualityNavScript(command)) { raw ->
+                            val result = raw?.trim('"').orEmpty()
+                            if (result == "none") {
+                                moveVirtualPointer(event.keyCode, event.repeatCount)
+                            } else if (result.startsWith("moved:")) {
+                                transportToast = (transportToast.first + 1) to
+                                    "QUALIDADE · " + result.substringAfter(':')
+                            }
+                        }
+                    } else {
+                        moveVirtualPointer(event.keyCode, event.repeatCount)
                     }
-                    pointerX = pointerX.coerceIn(4f, (root.width - 4).coerceAtLeast(4).toFloat())
-                    pointerY = pointerY.coerceIn(4f, (root.height - 4).coerceAtLeast(4).toFloat())
-                    cursor.translationX = pointerX - 8f * pointerDensity
-                    cursor.translationY = pointerY - 5f * pointerDensity
-                    cursor.bringToFront()
                     return@cursorHandler true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                     val web = webHolder[0] ?: return@cursorHandler true
-                    val root = webRootHolder[0] ?: return@cursorHandler true
-                    val target = fullscreenViewHolder[0] ?: web
-                    val rootLocation = IntArray(2)
-                    val targetLocation = IntArray(2)
-                    root.getLocationOnScreen(rootLocation)
-                    target.getLocationOnScreen(targetLocation)
-                    val localX = (pointerX + rootLocation[0] - targetLocation[0])
-                        .coerceIn(0f, target.width.coerceAtLeast(1).toFloat())
-                    val localY = (pointerY + rootLocation[1] - targetLocation[1])
-                        .coerceIn(0f, target.height.coerceAtLeast(1).toFloat())
-                    target.requestFocus()
-                    val downTime = SystemClock.uptimeMillis()
-                    val down = MotionEvent.obtain(
-                        downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0
-                    )
-                    val up = MotionEvent.obtain(
-                        downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, localX, localY, 0
-                    )
-                    try {
-                        target.dispatchTouchEvent(down)
-                        target.dispatchTouchEvent(up)
-                    } finally {
-                        down.recycle()
-                        up.recycle()
+                    if (isOkRu) {
+                        web.evaluateJavascript(okRuQualityNavScript("activate")) { raw ->
+                            val result = raw?.trim('"').orEmpty()
+                            if (!result.startsWith("activated:")) {
+                                clickVirtualPointer()
+                            } else {
+                                transportToast = (transportToast.first + 1) to
+                                    "QUALIDADE SELECIONADA · " + result.substringAfter(':')
+                            }
+                        }
+                    } else {
+                        clickVirtualPointer()
                     }
-                    autoplayNeedsClick = false
                     return@cursorHandler true
                 }
                 KeyEvent.KEYCODE_BACK,
@@ -1513,8 +1704,11 @@ fun PlayerScreen(
                                 }
                                 override fun onDraw(canvas: Canvas) {
                                     super.onDraw(canvas)
+                                    canvas.save()
+                                    canvas.scale(OKRU_CURSOR_SCALE, OKRU_CURSOR_SCALE)
                                     canvas.drawPath(arrow, outline)
                                     canvas.drawPath(arrow, fill)
+                                    canvas.restore()
                                 }
                             }.apply {
                                 isClickable = false
@@ -1524,7 +1718,7 @@ fun PlayerScreen(
                             }
                             root.addView(
                                 cursorView,
-                                FrameLayout.LayoutParams((76f * cursorDensity).toInt(), (88f * cursorDensity).toInt()),
+                                FrameLayout.LayoutParams((32f * cursorDensity).toInt(), (38f * cursorDensity).toInt()),
                             )
                             pointerViewHolder[0] = cursorView
                             root
