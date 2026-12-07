@@ -7,8 +7,13 @@ import android.content.Context
  * "mais recente adicionada" mesmo que o backend não informe a data de postagem.
  * Na primeira execução tudo vira "linha de base" (tempo 0); só o que aparecer depois sobe para o topo.
  */
-class LegendarySeenStore(context: Context) {
-    private val prefs = context.getSharedPreferences("jojo_tv_legendary_seen", Context.MODE_PRIVATE)
+class LegendarySeenStore(context: Context, namespace: String = "legacy") {
+    private val prefsName = if (namespace == "legacy") {
+        "jojo_tv_legendary_seen"
+    } else {
+        "jojo_tv_legendary_seen_$namespace"
+    }
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     fun watchedIds(): Set<String> = prefs.getStringSet("watched_ids", emptySet()).orEmpty().toSet()
 
@@ -16,7 +21,12 @@ class LegendarySeenStore(context: Context) {
         if (id.isBlank()) return
         val next = watchedIds().toMutableSet()
         if (watched) next += id else next -= id
-        prefs.edit().putStringSet("watched_ids", next).apply()
+        prefs.edit().putStringSet("watched_ids", next).commit()
+    }
+
+    /** Replaces the member-scoped cache with the latest account snapshot. */
+    fun replaceWatchedIds(ids: Set<String>) {
+        prefs.edit().putStringSet("watched_ids", ids.filter(String::isNotBlank).toSet()).commit()
     }
 
     fun stamp(rows: List<LegendaryMatch>): List<LegendaryMatch> {
