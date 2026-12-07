@@ -163,6 +163,8 @@ private data class PlayerTestCase(
 private val PlayerTestCases = listOf(
     PlayerTestCase("native-mp4", "MEDIA3 · MP4", "Vídeo MP4 direto", "Big Buck Bunny · fluxo progressivo",
         PlaybackGrant("Teste MP4 · Big Buck Bunny", "mp4", "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4", eventId = "player-test-native-mp4")),
+    PlayerTestCase("native-file", "MEDIA3 · FILE", "Arquivo genérico", "Mesmo fluxo de referência pelo caminho genérico do Media3",
+        PlaybackGrant("Teste FILE · Big Buck Bunny", "file", "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4", eventId = "player-test-native-file")),
     PlayerTestCase("native-hls", "MEDIA3 · HLS", "Playlist HLS", "Mux test stream · manifesto .m3u8",
         PlaybackGrant("Teste HLS · Mux", "hls", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", eventId = "player-test-native-hls")),
     PlayerTestCase("native-dash", "MEDIA3 · DASH", "Manifesto MPEG-DASH", "Shaka demo · manifesto .mpd",
@@ -3898,6 +3900,7 @@ private fun TestPlayersScreen(
 ) {
     var customUrl by remember { mutableStateOf("") }
     var customMessage by remember { mutableStateOf("") }
+    var lastCustomTestId by remember { mutableStateOf<String?>(null) }
 
     fun statusLabel(raw: String?): String = when {
         raw.isNullOrBlank() -> "AINDA NÃO TESTADO"
@@ -3990,6 +3993,7 @@ private fun TestPlayersScreen(
                         customMessage = if (customUrl.isBlank()) {
                             "Cole uma URL HTTPS primeiro."
                         } else if (onTestCustom(customUrl)) {
+                            lastCustomTestId = "custom-" + customUrl.trim().hashCode()
                             customUrl = ""
                             "Player aberto. Confira a imagem e o áudio; ao voltar, marque o resultado."
                         } else {
@@ -3998,6 +4002,19 @@ private fun TestPlayersScreen(
                     })
                 }
                 if (customMessage.isNotBlank()) androidx.tv.material3.Text(customMessage, color = Muted, fontSize = 12.sp)
+                lastCustomTestId?.let { id ->
+                    val rawStatus = statuses[id]
+                    androidx.tv.material3.Text(
+                        "ÚLTIMO LINK · ${statusLabel(rawStatus)}",
+                        color = statusColor(rawStatus),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FocusAction("FUNCIONOU", compact = true, onClick = { onMark(id, "OK MANUAL") })
+                        FocusAction("FALHOU", compact = true, accent = true, onClick = { onMark(id, "FALHA MANUAL") })
+                    }
+                }
             }
         }
         item {
