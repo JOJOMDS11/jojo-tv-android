@@ -1030,7 +1030,7 @@ fun JojoTvApp() {
         val pool = legendaryMatches
             .filter {
                 (it.stars ?: 0.0) >= 4.25 &&
-                    (it.videoMatch != null || (it.videoShow != null && it.startSec > 0))
+                    (it.videoMatch != null || it.hasIndividualVideoPlayback())
             }
             .sortedByDescending { it.stars ?: 0.0 }
             .take(20)
