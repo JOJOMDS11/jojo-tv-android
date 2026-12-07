@@ -1240,6 +1240,10 @@ fun JojoTvApp() {
         }
     }
 
+    BackHandler(enabled = destination == Destination.PLAYER_TESTS && playbackGrant == null) {
+        destination = Destination.ACCOUNT
+    }
+
     BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
         when {
             selectedSourceSelection != null -> selectedSourceSelection = null
@@ -3879,6 +3883,128 @@ private fun AccountScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+private fun TestPlayersScreen(
+    statuses: Map<String, String>,
+    onBack: () -> Unit,
+    onTest: (PlayerTestCase) -> Unit,
+    onMark: (String, String) -> Unit,
+    onTestCustom: (String) -> Boolean,
+) {
+    var customUrl by remember { mutableStateOf("") }
+    var customMessage by remember { mutableStateOf("") }
+
+    fun statusLabel(raw: String?): String = when {
+        raw.isNullOrBlank() -> "AINDA NÃO TESTADO"
+        raw == "LOADING" -> "ABRINDO PLAYER…"
+        raw == "BUFFERING" -> "CARREGANDO VÍDEO…"
+        raw == "PAGE_LOADED" -> "PÁGINA ABERTA · CONFIRA IMAGEM E ÁUDIO"
+        raw == "PLAYER_READY" -> "PLAYER PRONTO"
+        raw == "PLAYING" -> "REPRODUZINDO"
+        raw == "OK MANUAL" -> "FUNCIONOU · CONFIRMADO POR VOCÊ"
+        raw == "FALHA MANUAL" -> "NÃO FUNCIONOU · CONFIRMADO POR VOCÊ"
+        raw.startsWith("ERROR:") -> raw
+        else -> raw
+    }
+
+    fun statusColor(raw: String?): Color = when {
+        raw == "PLAYING" || raw == "PLAYER_READY" || raw == "OK MANUAL" -> Color(0xFF39D98A)
+        raw == "FALHA MANUAL" || raw?.startsWith("ERROR:") == true || raw?.startsWith("HTTP ") == true -> Color(0xFFFF7777)
+        else -> Muted
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("TESTAR PLAYERS", color = Gold, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text(
+                        "Abra um vídeo de referência em cada mecanismo e confira se aparece imagem e áudio nesta TV.",
+                        color = Muted,
+                        fontSize = 14.sp,
+                    )
+                }
+                FocusAction("VOLTAR À CONTA", compact = true, onClick = onBack)
+            }
+        }
+        item {
+            androidx.tv.material3.Text(
+                "MOTORES NATIVOS · MP4 / HLS / DASH",
+                color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            )
+            androidx.tv.material3.Text(
+                "Usam o Media3 do Android TV. Se estes três falharem, o problema pode ser do formato, da conexão ou do decoder do aparelho.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        items(PlayerTestCases, key = { it.id }) { test ->
+            val rawStatus = statuses[test.id]
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        androidx.tv.material3.Text(test.provider, color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text(test.title, color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text(test.detail, color = Muted, fontSize = 12.sp)
+                        androidx.tv.material3.Text(statusLabel(rawStatus), color = statusColor(rawStatus), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        FocusAction("TESTAR", primary = true, compact = true, onClick = { onTest(test) })
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FocusAction("FUNCIONOU", compact = true, onClick = { onMark(test.id, "OK MANUAL") })
+                            FocusAction("FALHOU", compact = true, accent = true, onClick = { onMark(test.id, "FALHA MANUAL") })
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel2).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.tv.material3.Text("TESTAR UM LINK DO SEU ACERVO", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(
+                    "Cole aqui a URL que não está aparecendo. O teste abre a fonte nesta TV sem gravá-la no Acervo.",
+                    color = Muted, fontSize = 12.sp,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SearchField(
+                        value = customUrl,
+                        onValueChange = { customUrl = it; customMessage = "" },
+                        placeholder = "https://…",
+                        modifier = Modifier.weight(1f),
+                    )
+                    FocusAction("TESTAR LINK", primary = true, onClick = {
+                        customMessage = if (customUrl.isBlank()) {
+                            "Cole uma URL HTTPS primeiro."
+                        } else if (onTestCustom(customUrl)) {
+                            customUrl = ""
+                            "Player aberto. Confira a imagem e o áudio; ao voltar, marque o resultado."
+                        } else {
+                            "Link não reconhecido. Use HTTPS de um provedor listado ou um arquivo MP4, M3U8 ou MPD."
+                        }
+                    })
+                }
+                if (customMessage.isNotBlank()) androidx.tv.material3.Text(customMessage, color = Muted, fontSize = 12.sp)
+            }
+        }
+        item {
+            androidx.tv.material3.Text(
+                "IMPORTANTE: uma amostra pode estar bloqueada por região, removida, privada ou exigir login. Isso não prova sozinha que o provedor inteiro falha. 'PÁGINA ABERTA' significa que o site abriu; confirme visualmente se o vídeo realmente toca e marque FUNCIONOU ou FALHOU.",
+                color = Muted, fontSize = 11.sp,
+            )
         }
     }
 }
