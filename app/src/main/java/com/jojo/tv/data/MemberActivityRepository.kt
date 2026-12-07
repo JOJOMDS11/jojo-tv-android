@@ -93,8 +93,8 @@ class MemberActivityRepository(
                 val queuedKeys = buildSet {
                     val pending = readQueue(namespace)
                     for (index in 0 until pending.length()) {
-                        pending.optJSONObject(index)?.optString("queue_key")
-                            ?.takeIf(String::isNotBlank)?.let(::add)
+                        val queuedKey = pending.optJSONObject(index)?.optString("queue_key").orEmpty()
+                        if (queuedKey.isNotBlank()) add(queuedKey)
                     }
                 }
                 legacyRatings.forEach { (key, score) ->
