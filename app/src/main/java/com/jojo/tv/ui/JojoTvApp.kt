@@ -86,6 +86,7 @@ import com.jojo.tv.data.FightCardMatch
 import com.jojo.tv.data.Match
 import com.jojo.tv.data.toFightCardMatch
 import com.jojo.tv.data.LegendarySeenStore
+import com.jojo.tv.data.MemberActivityRepository
 import com.jojo.tv.data.eventDayKey
 import com.jojo.tv.data.hasStartedAt
 import com.jojo.tv.data.hasEndedAt
@@ -345,20 +346,49 @@ private fun mergeLinkedFightCard(
 private const val AEW_WORLDS_END_ARTWORK =
     "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
 
+private fun readLegacyPersonalRatings(prefs: android.content.SharedPreferences): Map<String, Int> = runCatching {
+    val json = JSONObject(prefs.getString("jojo_tv_personal_ratings_v1", "{}").orEmpty())
+    val result = mutableMapOf<String, Int>()
+    val keys = json.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        val parts = key.split(':', limit = 2)
+        val score = json.optInt(key, 0)
+        if (parts.size == 2 && parts[0] in setOf("show", "match") &&
+            parts[1].isNotBlank() && score in 1..5
+        ) result[key] = score
+    }
+    result.toMap()
+}.getOrDefault(emptyMap())
+
+private fun writeLegacyPersonalRatings(
+    prefs: android.content.SharedPreferences,
+    ratings: Map<String, Int>,
+) {
+    val json = JSONObject()
+    ratings.forEach { (key, score) -> if (score in 1..5) json.put(key, score) }
+    prefs.edit().putString("jojo_tv_personal_ratings_v1", json.toString()).commit()
+}
+
 private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PLAYER_TESTS, PAIR, POST_PLAYBACK }
 
 @Composable
 fun JojoTvApp() {
     val context = LocalContext.current
-    val legendarySeen = remember { LegendarySeenStore(context) }
     val repository = remember { LibraryRepository() }
     val pairingRepository = remember { PairingRepository() }
     val vault = remember { TokenVault(context) }
     val updater = remember { AppUpdater(context) }
     val tvPreferences = remember(context) { context.getSharedPreferences("jojo_tv_preferences", Context.MODE_PRIVATE) }
+    val activityRepository = remember(context) { MemberActivityRepository(context) }
     val scope = rememberCoroutineScope()
 
     var deviceToken by remember { mutableStateOf(vault.read()) }
+    val memberNamespace = if (deviceToken.isNullOrBlank()) "legacy" else activityRepository.namespaceFor(deviceToken!!)
+    val legacyLegendarySeen = remember(context) { LegendarySeenStore(context) }
+    val legendarySeen = remember(memberNamespace) {
+        if (memberNamespace == "legacy") legacyLegendarySeen else LegendarySeenStore(context, memberNamespace)
+    }
     var destination by remember { mutableStateOf(if (deviceToken.isNullOrBlank()) Destination.PAIR else Destination.HOME) }
     val libraryEvents = remember { mutableStateListOf<LibraryEvent>() }
     val liveScheduleEvents = remember { mutableStateListOf<ScheduledLiveEvent>() }
@@ -401,18 +431,11 @@ fun JojoTvApp() {
     var postPlaybackGrant by remember { mutableStateOf<PlaybackGrant?>(null) }
     var postPlaybackEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var postPlaybackMessage by remember { mutableStateOf("") }
-    var personalRatings by remember {
-        mutableStateOf(runCatching {
-            val json = JSONObject(tvPreferences.getString("jojo_tv_personal_ratings_v1", "{}").orEmpty())
-            val result = mutableMapOf<String, Int>()
-            val keys = json.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val score = json.optInt(key, 0)
-                if (score in 1..5) result[key] = score
-            }
-            result.toMap()
-        }.getOrDefault(emptyMap()))
+    var personalRatings by remember(memberNamespace) {
+        mutableStateOf(
+            if (deviceToken.isNullOrBlank()) readLegacyPersonalRatings(tvPreferences)
+            else activityRepository.cachedRatings(deviceToken!!)
+        )
     }
     var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
@@ -427,12 +450,13 @@ fun JojoTvApp() {
     var selectedCardProductEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var selectedCardProductLoading by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf("") }
+    var activitySyncMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var individualMatches by remember { mutableStateOf<List<Match>>(emptyList()) }
     var individualMatchesError by remember { mutableStateOf("") }
     var newStoreCount by remember { mutableStateOf(0) }
-    var watchedLegendaryIds by remember { mutableStateOf(legendarySeen.watchedIds()) }
+    var watchedLegendaryIds by remember(memberNamespace) { mutableStateOf(legendarySeen.watchedIds()) }
     var playbackBusy by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var fullCatalog by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
@@ -476,19 +500,64 @@ fun JojoTvApp() {
         tvPreferences.edit().putBoolean("jojo_player_experimental_enabled", jojoPlayerEnabled).apply()
     }
 
+    suspend fun syncMemberActivity(token: String) {
+        val snapshot = activityRepository.synchronize(
+            deviceToken = token,
+            legacyRatings = readLegacyPersonalRatings(tvPreferences),
+            legacyWatchedShowIds = legacyLegendarySeen.watchedIds(),
+        )
+        if (deviceToken == token) {
+            personalRatings = snapshot.ratings
+            legendarySeen.replaceWatchedIds(snapshot.watchedShowIds)
+            watchedLegendaryIds = snapshot.watchedShowIds
+            activitySyncMessage = if (snapshot.pendingCount == 0) {
+                "Já vi e avaliações sincronizados com a conta JOJO Library."
+            } else {
+                "${snapshot.pendingCount} alteração(ões) salva(s) nesta TV aguardando envio à conta JOJO Library."
+            }
+        }
+    }
+
     fun savePersonalRating(key: String, score: Int) {
         if (key.isBlank() || score !in 1..5) return
         val next = personalRatings + (key to score)
         personalRatings = next
-        val json = JSONObject()
-        next.forEach { (ratingKey, ratingValue) -> json.put(ratingKey, ratingValue) }
-        tvPreferences.edit().putString("jojo_tv_personal_ratings_v1", json.toString()).apply()
+        val token = deviceToken
+        if (token.isNullOrBlank()) {
+            writeLegacyPersonalRatings(tvPreferences, next)
+        } else {
+            activityRepository.recordRating(token, key, score)
+            scope.launch {
+                try {
+                    syncMemberActivity(token)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    activitySyncMessage = "Nota salva nesta TV; aguardando sincronização: ${error.message.orEmpty()}"
+                }
+            }
+        }
     }
 
     fun setLegendaryWatched(id: String, watched: Boolean) {
         if (id.isBlank()) return
         legendarySeen.setWatched(id, watched)
         watchedLegendaryIds = legendarySeen.watchedIds()
+        val token = deviceToken
+        if (token.isNullOrBlank()) {
+            legacyLegendarySeen.setWatched(id, watched)
+        } else {
+            activityRepository.recordWatched(token, id, watched)
+            scope.launch {
+                try {
+                    syncMemberActivity(token)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    activitySyncMessage = "Status Já vi salvo nesta TV; aguardando sincronização: ${error.message.orEmpty()}"
+                }
+            }
+        }
     }
 
     fun refreshStoreBadge(products: List<PpvProduct>) {
@@ -1358,6 +1427,21 @@ fun JojoTvApp() {
         }
     }
 
+    LaunchedEffect(deviceToken, memberNamespace) {
+        val token = deviceToken?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        activitySyncMessage = "Sincronizando Já vi e avaliações…"
+        while (true) {
+            try {
+                syncMemberActivity(token)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                activitySyncMessage = "Sincronização pendente; seus dados locais foram preservados. ${error.message.orEmpty()}"
+            }
+            delay(2 * 60 * 1000L)
+        }
+    }
+
     LaunchedEffect(selectedScheduleEvent?.id) {
         val scheduled = selectedScheduleEvent ?: run {
             scheduleLookupEvents = emptyList()
@@ -1739,7 +1823,7 @@ fun JojoTvApp() {
                     onToggleJojoPlayer = ::toggleJojoPlayer,
                     deviceName = Build.MODEL ?: "Android TV",
                     appVersion = com.jojo.tv.BuildConfig.VERSION_NAME,
-                    message = accountMessage,
+                    message = listOf(accountMessage, activitySyncMessage).filter(String::isNotBlank).joinToString("\n"),
                     onPreferences = { destination = Destination.PREFERENCES },
                     updateMessage = updateCheckMessage,
                     onCheckUpdate = ::checkUpdateNow,
@@ -4583,7 +4667,7 @@ private fun PostPlaybackScreen(
                     }
                     FocusAction(if (watched) "JÁ VI ✓" else "MARCAR COMO JÁ VI", selected = watched, compact = true, onClick = { onMarkSeen(event) })
                     androidx.tv.material3.Text(
-                        "Minhas notas ficam salvas nesta TV. A sincronização com a conta na nuvem ainda não está disponível.",
+                        "Suas avaliações pessoais são vinculadas à sua conta JOJO Library e sincronizadas entre dispositivos.",
                         color = Muted, fontSize = 12.sp,
                     )
                 }
