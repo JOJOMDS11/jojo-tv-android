@@ -755,6 +755,12 @@ private const val OKRU_QUALITY_NAV_JS = """
         if (!duplicate) out.push(el);
       }
     });
+    // Evita escolher o contêiner inteiro quando ele contém opções menores individuais.
+    out = out.filter(function (el) {
+      return !out.some(function (child) {
+        return child !== el && el.contains(child) && qualityText.test(label(child));
+      });
+    });
     out.sort(function (a, b) {
       var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
       return Math.abs(ar.top - br.top) > 3 ? ar.top - br.top : ar.left - br.left;
