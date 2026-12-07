@@ -78,6 +78,8 @@ data class FightCardMatch(
     /** Só preenchido quando a luta tem uma fonte própria vinculada (não o vídeo do show inteiro). */
     val sources: List<LibraryVideoSource> = emptyList(),
     val id: String = "",
+    /** Segundo de início quando a luta usa um trecho do vídeo do show. */
+    val startSec: Int = 0,
 )
 
 data class LibraryVideoSource(
