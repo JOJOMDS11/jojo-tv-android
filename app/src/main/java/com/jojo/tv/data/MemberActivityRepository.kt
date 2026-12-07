@@ -72,8 +72,8 @@ class MemberActivityRepository(
     }
 
     /**
-     * Imports the previous TV-wide local cache once per member, without replacing
-     * any value that already exists in that member's cloud account.
+     * Imports the previous TV-wide local cache once on this TV, for its first
+     * paired member, without replacing values already in that account.
      */
     suspend fun synchronize(
         deviceToken: String,
