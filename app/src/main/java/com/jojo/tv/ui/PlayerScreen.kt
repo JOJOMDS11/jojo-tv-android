@@ -942,6 +942,7 @@ fun PlayerScreen(
     onDeviceRevoked: () -> Unit,
     onSessionExpired: () -> Unit,
     onProgress: (positionMillis: Long, durationMillis: Long) -> Unit = { _, _ -> },
+    onDiagnosticStatus: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -980,6 +981,7 @@ fun PlayerScreen(
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
+    val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
@@ -1534,10 +1536,12 @@ fun PlayerScreen(
                         override fun onPlaybackStateChanged(playbackState: Int) {
                             nativeBuffering = playbackState == Player.STATE_BUFFERING ||
                                 playbackState == Player.STATE_IDLE
+                            if (playbackState == Player.STATE_BUFFERING) diagnosticStatusNow.value("BUFFERING")
                             when (playbackState) {
                                 Player.STATE_READY -> {
                                     nativeError = ""
                                     nativeBuffering = false
+                                    diagnosticStatusNow.value("PLAYER_READY")
                                     // Reassert play after the media becomes ready. This is important
                                     // for live playlists that report READY after the initial buffer.
                                     if (!player.isPlaying && player.playWhenReady) player.play()
@@ -1549,11 +1553,16 @@ fun PlayerScreen(
                             }
                         }
 
+                        override fun onIsPlayingChanged(isPlaying: Boolean) {
+                            if (isPlaying) diagnosticStatusNow.value("PLAYING")
+                        }
+
                         override fun onPlayerError(error: PlaybackException) {
                             nativeBuffering = false
                             nativeError = error.localizedMessage
                                 ?: error.cause?.localizedMessage
                                 ?: "O player não conseguiu iniciar esta transmissão."
+                            diagnosticStatusNow.value("ERROR: $nativeError")
                         }
                     }
                     player.addListener(listener)
@@ -1697,10 +1706,12 @@ fun PlayerScreen(
                                             pageLoading = true
                                             webError = ""
                                         }
+                                        diagnosticStatusNow.value("LOADING")
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         if (!isBilibili) pageLoading = false
+                                        diagnosticStatusNow.value("PAGE_LOADED")
                                         view?.requestFocus()
                                         // O player pode inserir o <video> depois do carregamento principal.
                                         view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
@@ -1715,11 +1726,24 @@ fun PlayerScreen(
                                     ) {
                                         if (request?.isForMainFrame == true) {
                                             pageLoading = false
+                                            val description = error?.description?.toString().orEmpty()
+                                            diagnosticStatusNow.value("ERROR: $description")
                                             webError = if (isOkRu) {
                                                 "O OK.ru não conseguiu carregar este vídeo. Confira a conexão ou tente outra fonte."
                                             } else {
                                                 "O provedor não conseguiu carregar o vídeo. Confira a conexão e tente novamente."
                                             }
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: android.webkit.WebResourceResponse?,
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            val code = errorResponse?.statusCode ?: 0
+                                            diagnosticStatusNow.value("HTTP $code")
                                         }
                                     }
 
