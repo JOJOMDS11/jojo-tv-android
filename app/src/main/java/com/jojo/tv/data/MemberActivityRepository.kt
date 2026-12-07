@@ -85,7 +85,7 @@ class MemberActivityRepository(
 
         // Read the account first so old local values cannot overwrite newer cloud values.
         val beforeMigration = parseSnapshot(api.get(url, deviceToken))
-        val migrationKey = "legacy_imported_$namespace"
+        val migrationKey = "legacy_imported_once"
         if (!prefs.getBoolean(migrationKey, false)) {
             synchronized(lock) {
                 val localRatings = readRatings(namespace)
