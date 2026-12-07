@@ -688,7 +688,7 @@ private const val OKRU_QUALITY_NAV_JS = """
   // Numeric heights are intentionally open-ended; not every video offers every height.
   var presetPattern = /^(?:auto(?:\s*[·•-]\s*\d{3,4}\s*p)?|data\s*(?:saving|saver)|high(?:er)?\s*(?:picture\s*)?quality|other|more|advanced|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)\b/i;
   var backPattern = /^(?:back|voltar|назад)\b/i;
-  var renditionPattern = /(?:\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i;
+  var renditionPattern = /(?:\b\d{3,4}\s*[pi]\b|\b\d{3,4}\s*[x×]\s*\d{3,4}\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i;
 
   function roots() {
     var out = [document], seen = [];
@@ -731,7 +731,7 @@ private const val OKRU_QUALITY_NAV_JS = """
     if (preset) return preset[0];
     var back = value.match(/^(?:back|voltar|назад)\b/i);
     if (back) return back[0];
-    var rendition = value.match(/(?:\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i);
+    var rendition = value.match(/(?:\b\d{3,4}\s*[pi]\b|\b\d{3,4}\s*[x×]\s*\d{3,4}\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i);
     return rendition ? rendition[0] : value;
   }
 
@@ -835,7 +835,7 @@ private const val OKRU_QUALITY_NAV_JS = """
       S.active = null;
       list = options();
     }
-    return list.length >= 2 ? list : [];
+    return list.length >= (S.inOther ? 1 : 2) ? list : [];
   }
 
   if (command === 'up' || command === 'down') {
