@@ -5,7 +5,7 @@ import java.util.Locale
 
 /**
  * Mesma curadoria pública da seção "Lutas lendárias" da JOJO Library:
- * WON >= 4.5 ou CAGEMATCH >= 8.0. Os seeds são snapshots públicos consultados
+ * WON >= 4.25 ou CAGEMATCH >= 8.0. Os seeds são snapshots públicos consultados
  * em 2026-11-29; as linhas vivas vêm do Oracle.
  */
 private val curatedLegendarySeeds = listOf(
@@ -125,7 +125,7 @@ fun filterLegendaryRows(
     year: Int = 0,
     source: String = "TODAS",
 ): List<LegendaryMatch> = rows.filter { row ->
-    val won = (row.stars ?: 0.0) >= 4.5
+    val won = (row.stars ?: 0.0) >= 4.25
     val cage = (row.cage ?: 0.0) >= 8.0
     val passesRating = row.individual || won || cage
     val passesSource = when (source) {
