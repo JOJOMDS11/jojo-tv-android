@@ -683,7 +683,9 @@ private const val OKRU_QUALITY_NAV_JS = """
 (function (command) {
   var w = window;
   var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null });
-  var qualityText = /(?:\bauto\b|\bdata\s*saving\b|\b\d{3,4}\s*p\b|\boriginal\b)/i;
+  // Presets in the first screen + real resolution labels in the "Other" submenu.
+  // Numeric heights are intentionally open-ended; not every video offers every height.
+  var qualityText = /(?:\bauto\b|\bdata\s*(?:saving|saver)\b|\bhigh(?:er)?\s*(?:picture\s*)?quality\b|\bother\b|\bmore\b|\badvanced\b|\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)/i;
 
   function roots() {
     var out = [document], seen = [];
@@ -708,10 +710,24 @@ private const val OKRU_QUALITY_NAV_JS = """
   function label(el) {
     if (!el) return '';
     var value = (el.getAttribute && (
-      el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-value')
+      el.getAttribute('aria-label') || el.getAttribute('title') ||
+      el.getAttribute('data-value') || el.getAttribute('data-quality') ||
+      el.getAttribute('data-res')
     )) || '';
-    if (!value) value = el.innerText || el.textContent || '';
-    return String(value).replace(/\s+/g, ' ').trim();
+    if (!value) {
+      var raw = el.innerText || el.textContent || '';
+      // Ignore the explanatory sentence under labels such as "Data saving".
+      var lines = String(raw).split(/\n+/).map(function (line) {
+        return line.replace(/^[✓✔︎✔●•›»\s]+/, '').replace(/\s+/g, ' ').trim();
+      }).filter(Boolean);
+      value = lines[0] || raw;
+    }
+    value = String(value).replace(/^[✓✔︎✔●•›»\s]+/, '').replace(/\s+/g, ' ').trim();
+    // Some player builds put the title and its explanation on a single line.
+    var preset = value.match(/^(?:auto(?:\s*[·•-]\s*\d{3,4}\s*p)?|data\s*(?:saving|saver)|high(?:er)?\s*(?:picture\s*)?quality|other|more|advanced|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)/i);
+    if (preset) return preset[0];
+    var rendition = value.match(/(?:\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i);
+    return rendition ? rendition[0] : value;
   }
 
   function visible(el) {
@@ -833,6 +849,9 @@ private const val OKRU_QUALITY_NAV_JS = """
       reveal(target);
       target.click();
       S.active = null;
+      if (/^(?:other|more|advanced|друг\w*|дополнительно)\b/i.test(label(target))) {
+        return 'more:' + label(target).slice(0, 42);
+      }
       return 'activated:' + label(target).slice(0, 42);
     } catch (_) { return 'none'; }
   }
@@ -1346,11 +1365,14 @@ fun PlayerScreen(
                     if (isOkRu) {
                         web.evaluateJavascript(okRuQualityNavScript("activate")) { raw ->
                             val result = raw?.trim('"').orEmpty()
-                            if (!result.startsWith("activated:")) {
-                                clickVirtualPointer()
-                            } else {
+                            if (result.startsWith("more:")) {
+                                transportToast = (transportToast.first + 1) to
+                                    "OUTRAS QUALIDADES · ↑/↓ PARA ESCOLHER · OK CONFIRMA"
+                            } else if (result.startsWith("activated:")) {
                                 transportToast = (transportToast.first + 1) to
                                     "QUALIDADE SELECIONADA · " + result.substringAfter(':')
+                            } else {
+                                clickVirtualPointer()
                             }
                         }
                     } else {
