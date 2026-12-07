@@ -10,6 +10,15 @@ import android.content.Context
 class LegendarySeenStore(context: Context) {
     private val prefs = context.getSharedPreferences("jojo_tv_legendary_seen", Context.MODE_PRIVATE)
 
+    fun watchedIds(): Set<String> = prefs.getStringSet("watched_ids", emptySet()).orEmpty().toSet()
+
+    fun setWatched(id: String, watched: Boolean) {
+        if (id.isBlank()) return
+        val next = watchedIds().toMutableSet()
+        if (watched) next += id else next -= id
+        prefs.edit().putStringSet("watched_ids", next).apply()
+    }
+
     fun stamp(rows: List<LegendaryMatch>): List<LegendaryMatch> {
         val initialized = prefs.getBoolean("initialized", false)
         val seen = LinkedHashMap<String, Long>()

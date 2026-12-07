@@ -432,6 +432,7 @@ fun JojoTvApp() {
     var individualMatches by remember { mutableStateOf<List<Match>>(emptyList()) }
     var individualMatchesError by remember { mutableStateOf("") }
     var newStoreCount by remember { mutableStateOf(0) }
+    var watchedLegendaryIds by remember { mutableStateOf(legendarySeen.watchedIds()) }
     var playbackBusy by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var fullCatalog by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
@@ -484,15 +485,16 @@ fun JojoTvApp() {
         tvPreferences.edit().putString("jojo_tv_personal_ratings_v1", json.toString()).apply()
     }
 
+    fun setLegendaryWatched(id: String, watched: Boolean) {
+        if (id.isBlank()) return
+        legendarySeen.setWatched(id, watched)
+        watchedLegendaryIds = legendarySeen.watchedIds()
+    }
+
     fun refreshStoreBadge(products: List<PpvProduct>) {
         val currentIds = products.map { it.id }.filter(String::isNotBlank).toSet()
-        val previouslySeen = tvPreferences.getStringSet("store_seen_product_ids", null)
-        if (previouslySeen == null) {
-            tvPreferences.edit().putStringSet("store_seen_product_ids", currentIds).apply()
-            newStoreCount = 0
-        } else {
-            newStoreCount = currentIds.count { it !in previouslySeen }
-        }
+        val previouslySeen = tvPreferences.getStringSet("store_seen_product_ids", emptySet()).orEmpty()
+        newStoreCount = currentIds.count { it !in previouslySeen }
     }
 
     fun markStoreSeen() {
@@ -1707,6 +1709,11 @@ fun JojoTvApp() {
                     loading = legendaryLoading,
                     progress = legendaryProgress,
                     error = legendaryError,
+                    allCompanies = (CatalogCompanies + favoriteCompanies + libraryEvents.map { it.company } + companyEvents.map { it.company } + fullCatalog.map { it.company } + legendaryMatches.map { it.company }).filter(String::isNotBlank).distinct(),
+                    watchedIds = watchedLegendaryIds,
+                    ratings = personalRatings,
+                    onMarkSeen = { id, seen -> setLegendaryWatched(id, seen) },
+                    onRate = ::savePersonalRating,
                     onRefresh = {
                         legendaryRefreshKey += 1
                         legendaryLoadedToken = ""
@@ -1770,6 +1777,8 @@ fun JojoTvApp() {
                     ratings = personalRatings,
                     message = postPlaybackMessage,
                     onRate = ::savePersonalRating,
+                    watched = postPlaybackEvent?.id?.let { it in watchedLegendaryIds } == true,
+                    onMarkSeen = { event -> setLegendaryWatched(event.id, true) },
                     onNextChronological = ::playNextChronological,
                     onRandomShow = ::playRandomShowFromEnd,
                     onRecommendedFight = ::playRecommendedFightFromEnd,
@@ -2134,7 +2143,7 @@ private fun TopBar(
             selected = destination == Destination.STORE,
             compact = true,
             accent = newStoreCount > 0,
-            badgeText = newStoreCount.takeIf { it > 0 }?.let { "($it)" },
+            badgeText = newStoreCount.takeIf { it > 0 }?.let { "($it novidades)" },
         ) { onNavigate(Destination.STORE) }
         FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination in setOf(Destination.PAIR, Destination.ACCOUNT, Destination.PREFERENCES, Destination.PLAYER_TESTS), compact = true, accent = true, onClick = onConnect)
     }
@@ -2572,6 +2581,11 @@ private fun LegendaryScreen(
     loading: Boolean,
     progress: String,
     error: String,
+    allCompanies: List<String>,
+    watchedIds: Set<String>,
+    ratings: Map<String, Int>,
+    onMarkSeen: (String, Boolean) -> Unit,
+    onRate: (String, Int) -> Unit,
     onRefresh: () -> Unit,
     onPlay: (LegendaryMatch) -> Unit,
     onOpenEvent: (LibraryEvent) -> Unit,
@@ -2608,8 +2622,10 @@ private fun LegendaryScreen(
                         eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true)))
         }
     }
-    val companyOptions = remember(playableMatches) {
-        (listOf("TODAS") + playableMatches.map { it.company.uppercase(Locale.ROOT) }.distinct().sorted()).distinct()
+    // Exibe todas as companhias recebidas, mesmo que ainda não tenham luta com vídeo próprio.
+    val companyOptions = remember(matches, allCompanies) {
+        (listOf("TODAS") + (allCompanies + matches.map { it.company })
+            .map { it.trim().uppercase(Locale.ROOT) }.filter(String::isNotBlank).distinct().sorted()).distinct()
     }
     val brandOptions = remember(playableMatches, eventsByMatch) {
         (listOf("TODAS") + playableMatches.map(::brandFor).distinct().sorted()).distinct()
@@ -2675,17 +2691,14 @@ private fun LegendaryScreen(
                 val highlight = linked.maxByOrNull { it.stars ?: 0.0 }
                 Triple(event, linked, highlight)
             }
-            .shuffled()
+            .shuffled().take(5)
     }
+    // Amostra aleatória real: a cada atualização são escolhidos até cinco itens do catálogo filtrado.
     val pageItemCount = if (onlyIndividualMatches) filteredMatches.size else showRows.size
-    val pageCount = maxOf(1, (pageItemCount + 4) / 5)
-    val safePage = pageIndex.coerceIn(0, pageCount - 1)
-    val visibleMatches = remember(filteredMatches, safePage) {
-        filteredMatches.drop(safePage * 5).take(5)
-    }
-    val visibleShowRows = remember(showRows, safePage) {
-        showRows.drop(safePage * 5).take(5)
-    }
+    val pageCount = 1
+    val safePage = 0
+    val visibleMatches = remember(filteredMatches, shuffleKey) { filteredMatches.shuffled().take(5) }
+    val visibleShowRows = remember(showRows) { showRows }
 
     LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedVideoType, onlyIndividualMatches, appliedSearch, shuffleKey) {
         pageIndex = 0
@@ -2822,7 +2835,7 @@ private fun LegendaryScreen(
                     if (onlyIndividualMatches) {
                         "${filteredMatches.size} lutas individuais qualificadas · página ${safePage + 1}/$pageCount"
                     } else {
-                        "${showRows.size} shows com pelo menos uma luta WON ≥ 4,25★ · página ${safePage + 1}/$pageCount"
+                        "${showRows.size} shows sorteados · até 5 por seleção"
                     },
                     color = Muted, fontSize = 12.sp,
                 )
@@ -2861,25 +2874,13 @@ private fun LegendaryScreen(
                         event = event,
                         linkedFightCount = linkedFights.size,
                         highlightMatch = highlight,
+                        watched = event.id in watchedIds,
+                        rating = ratings["show:${event.id}"],
+                        onMarkSeen = { onMarkSeen(event.id, event.id !in watchedIds) },
+                        onRate = { score -> onRate("show:${event.id}", score) },
                         onOpen = { onOpenEvent(event) },
                         onPlayShow = { onPlayShow(event) },
                     )
-                }
-            }
-            if (pageItemCount > 5) {
-                item {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FocusAction("ANTERIORES 5", compact = true, onClick = {
-                            pageIndex = (safePage - 1).coerceAtLeast(0)
-                        })
-                        FocusAction("PRÓXIMAS 5", primary = true, compact = true, onClick = {
-                            pageIndex = (safePage + 1).coerceAtMost(pageCount - 1)
-                        })
-                    }
                 }
             }
             if (loading && progress.isNotBlank()) item {
@@ -2934,6 +2935,10 @@ private fun LegendaryShowRow(
     event: LibraryEvent,
     linkedFightCount: Int,
     highlightMatch: LegendaryMatch?,
+    watched: Boolean,
+    rating: Int?,
+    onMarkSeen: () -> Unit,
+    onRate: (Int) -> Unit,
     onOpen: () -> Unit,
     onPlayShow: () -> Unit,
 ) {
@@ -2985,6 +2990,10 @@ private fun LegendaryShowRow(
                 FocusAction("ASSISTIR SHOW", primary = true, compact = true, onClick = onPlayShow)
             }
             FocusAction("VER LUTAS", compact = true, onClick = onOpen)
+            FocusAction(if (watched) "JÁ VI ✓" else "JÁ VI", selected = watched, compact = true, onClick = onMarkSeen)
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                (1..5).forEach { score -> FocusAction("$score★", selected = rating == score, compact = true, onClick = { onRate(score) }) }
+            }
         }
     }
 }
@@ -4521,6 +4530,8 @@ private fun PostPlaybackScreen(
     matches: List<FightCardMatch>,
     ratings: Map<String, Int>,
     message: String,
+    watched: Boolean,
+    onMarkSeen: (LibraryEvent) -> Unit,
     onRate: (String, Int) -> Unit,
     onNextChronological: () -> Unit,
     onRandomShow: () -> Unit,
@@ -4570,6 +4581,7 @@ private fun PostPlaybackScreen(
                             )
                         }
                     }
+                    FocusAction(if (watched) "JÁ VI ✓" else "MARCAR COMO JÁ VI", selected = watched, compact = true, onClick = { onMarkSeen(event) })
                     androidx.tv.material3.Text(
                         "Minhas notas ficam salvas nesta TV. A sincronização com a conta na nuvem ainda não está disponível.",
                         color = Muted, fontSize = 12.sp,
