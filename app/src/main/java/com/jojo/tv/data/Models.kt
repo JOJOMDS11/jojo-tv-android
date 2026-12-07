@@ -80,6 +80,10 @@ data class FightCardMatch(
     val id: String = "",
     /** Segundo de início quando a luta usa um trecho do vídeo do show. */
     val startSec: Int = 0,
+    /** Notas da curadoria WON/CAGEMATCH, quando a luta também tem avaliação pública. */
+    val stars: Double? = null,
+    val cage: Double? = null,
+    val cageVotes: Int = 0,
 )
 
 data class LibraryVideoSource(
