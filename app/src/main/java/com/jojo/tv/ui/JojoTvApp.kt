@@ -1709,6 +1709,7 @@ fun JojoTvApp() {
                     loading = legendaryLoading,
                     progress = legendaryProgress,
                     error = legendaryError,
+                    allCompanies = (CatalogCompanies + favoriteCompanies + libraryEvents.map { it.company } + companyEvents.map { it.company } + fullCatalog.map { it.company } + legendaryMatches.map { it.company }).filter(String::isNotBlank).distinct(),
                     watchedIds = watchedLegendaryIds,
                     ratings = personalRatings,
                     onMarkSeen = { id, seen -> setLegendaryWatched(id, seen) },
@@ -2580,6 +2581,7 @@ private fun LegendaryScreen(
     loading: Boolean,
     progress: String,
     error: String,
+    allCompanies: List<String>,
     watchedIds: Set<String>,
     ratings: Map<String, Int>,
     onMarkSeen: (String, Boolean) -> Unit,
@@ -2621,9 +2623,9 @@ private fun LegendaryScreen(
         }
     }
     // Exibe todas as companhias recebidas, mesmo que ainda não tenham luta com vídeo próprio.
-    val companyOptions = remember(matches) {
-        (listOf("TODAS") + matches.map { it.company.trim().uppercase(Locale.ROOT) }
-            .filter(String::isNotBlank).distinct().sorted()).distinct()
+    val companyOptions = remember(matches, allCompanies) {
+        (listOf("TODAS") + (allCompanies + matches.map { it.company })
+            .map { it.trim().uppercase(Locale.ROOT) }.filter(String::isNotBlank).distinct().sorted()).distinct()
     }
     val brandOptions = remember(playableMatches, eventsByMatch) {
         (listOf("TODAS") + playableMatches.map(::brandFor).distinct().sorted()).distinct()
