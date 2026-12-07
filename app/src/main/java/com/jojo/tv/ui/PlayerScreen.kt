@@ -682,10 +682,13 @@ private const val BILIBILI_NAV_JS = """
 private const val OKRU_QUALITY_NAV_JS = """
 (function (command) {
   var w = window;
-  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null });
+  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null, inOther: false });
+  if (typeof S.inOther !== 'boolean') S.inOther = false;
   // Presets in the first screen + real resolution labels in the "Other" submenu.
   // Numeric heights are intentionally open-ended; not every video offers every height.
-  var qualityText = /(?:\bauto\b|\bdata\s*(?:saving|saver)\b|\bhigh(?:er)?\s*(?:picture\s*)?quality\b|\bother\b|\bmore\b|\badvanced\b|\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)/i;
+  var presetPattern = /^(?:auto(?:\s*[·•-]\s*\d{3,4}\s*p)?|data\s*(?:saving|saver)|high(?:er)?\s*(?:picture\s*)?quality|other|more|advanced|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)\b/i;
+  var backPattern = /^(?:back|voltar|назад)\b/i;
+  var renditionPattern = /(?:\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i;
 
   function roots() {
     var out = [document], seen = [];
@@ -726,6 +729,8 @@ private const val OKRU_QUALITY_NAV_JS = """
     // Some player builds put the title and its explanation on a single line.
     var preset = value.match(/^(?:auto(?:\s*[·•-]\s*\d{3,4}\s*p)?|data\s*(?:saving|saver)|high(?:er)?\s*(?:picture\s*)?quality|other|more|advanced|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)/i);
     if (preset) return preset[0];
+    var back = value.match(/^(?:back|voltar|назад)\b/i);
+    if (back) return back[0];
     var rendition = value.match(/(?:\b\d{3,4}\s*p\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i);
     return rendition ? rendition[0] : value;
   }
@@ -757,7 +762,13 @@ private const val OKRU_QUALITY_NAV_JS = """
       );
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i], text = label(el);
-        if (!visible(el) || !interactive(el) || text.length > 54 || !qualityText.test(text)) continue;
+        var isPreset = presetPattern.test(text);
+        var isBack = backPattern.test(text);
+        var isRendition = renditionPattern.test(text);
+        var recognized = isPreset || isRendition || (S.inOther && isBack);
+        // Once "Other" is opened, ignore the parent presets and navigate the rendition list.
+        if (S.inOther ? (isPreset || (!isRendition && !isBack)) : (!isPreset || isBack)) continue;
+        if (!recognized || !visible(el) || !interactive(el) || text.length > 54) continue;
         var rect = el.getBoundingClientRect();
         if (rect.height > 88 || rect.width > (w.innerWidth || 99999) * 0.9) continue;
         var duplicate = out.some(function (old) {
@@ -774,7 +785,8 @@ private const val OKRU_QUALITY_NAV_JS = """
     // Evita escolher o contêiner inteiro quando ele contém opções menores individuais.
     out = out.filter(function (el) {
       return !out.some(function (child) {
-        return child !== el && el.contains(child) && qualityText.test(label(child));
+        return child !== el && el.contains(child) &&
+          (presetPattern.test(label(child)) || renditionPattern.test(label(child)) || (S.inOther && backPattern.test(label(child))));
       });
     });
     out.sort(function (a, b) {
@@ -850,8 +862,14 @@ private const val OKRU_QUALITY_NAV_JS = """
       target.click();
       S.active = null;
       if (/^(?:other|more|advanced|друг\w*|дополнительно)\b/i.test(label(target))) {
+        S.inOther = true;
         return 'more:' + label(target).slice(0, 42);
       }
+      if (backPattern.test(label(target))) {
+        S.inOther = false;
+        return 'back:' + label(target).slice(0, 42);
+      }
+      S.inOther = false;
       return 'activated:' + label(target).slice(0, 42);
     } catch (_) { return 'none'; }
   }
@@ -1368,6 +1386,8 @@ fun PlayerScreen(
                             if (result.startsWith("more:")) {
                                 transportToast = (transportToast.first + 1) to
                                     "OUTRAS QUALIDADES · ↑/↓ PARA ESCOLHER · OK CONFIRMA"
+                            } else if (result.startsWith("back:")) {
+                                transportToast = (transportToast.first + 1) to "MENU DE QUALIDADE"
                             } else if (result.startsWith("activated:")) {
                                 transportToast = (transportToast.first + 1) to
                                     "QUALIDADE SELECIONADA · " + result.substringAfter(':')
