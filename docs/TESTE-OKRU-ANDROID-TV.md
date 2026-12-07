@@ -34,11 +34,18 @@ O botão **AZUL** liga ou desliga o mouse virtual grande nos dois provedores. O 
 
 O cursor virtual agora é compacto: o desenho ocupa aproximadamente **24 × 28 dp** dentro de uma área de toque de **32 × 38 dp**. O tamanho é regulado pela constante `OKRU_CURSOR_SCALE` em `PlayerScreen.kt` (padrão `0.40f`); para aumentar ou diminuir, ajuste essa escala. A posição de clique continua ancorada na ponta da seta, não no centro da caixa.
 
-Para mudar a qualidade, aperte **AZUL**, leve a ponta do cursor até a engrenagem **⚙** e pressione **OK**. Com o menu aberto, **↑ / ↓** percorrem as opções encontradas (por exemplo, Auto, Data saving · 360p e outras resoluções) e o item selecionado é trazido automaticamente para a área visível do menu. **OK** ativa a opção selecionada. Se o app não reconhecer a lista de qualidade naquele layout do site, as setas voltam a mover o cursor e OK envia o toque físico para a posição dele. A dica continua visível: **“MOUSE OK.RU ATIVO · SETAS ATÉ ⚙ QUALIDADE · OK CLICA · AZUL DESLIGA”**.
+O menu pode ter **dois níveis**, não uma lista única:
 
-O ajuste de rolagem usa foco do elemento + `scrollIntoView({ block: 'nearest' })` e correção do `scrollTop` dos contêineres roláveis ancestrais. Não depende de arrastar a barra de rolagem do site. O app mantém a barra JOJO de reprodução e os atalhos de busca.
+1. **Predefinições:** `Auto` (às vezes aparece como `Auto · 480p`, mostrando a resolução escolhida naquele momento), `Data saving`, `High quality` e `Other`.
+2. **Outras qualidades:** ao selecionar `Other` com **OK**, o player abre a lista de resoluções que aquele vídeo realmente oferece. A navegação passa a percorrer essa segunda lista, sem misturar novamente as predefinições do primeiro nível.
 
-Valide em uma TV física: menus e seletores podem mudar de estrutura entre versões do OK.ru/WebView, e a WebView só consegue inspecionar o documento e os iframes de mesma origem.
+No menu de predefinições, **↑ / ↓** percorrem Auto, Data saving, High quality e Other. Pressione **OK** em Other; depois use **↑ / ↓** para navegar pelas resoluções e **OK** para escolher uma. O app reconhece alturas numéricas como 144p, 240p, 360p, 480p, 540p, 576p, 720p, 1080p, 1440p e 2160p/4K, além de rótulos que o player pode usar como Mobile, Lowest, Low, SD, HD, Full, Quad e Ultra. A lista não é inventada nem forçada: só são navegáveis as opções que o próprio player renderizar para aquele vídeo. Se houver um item Voltar/Back dentro do submenu, ele também é reconhecido.
+
+Se o app não encontrar itens de qualidade no layout atual, as setas voltam a mover o cursor e OK envia o toque físico para a posição dele. Ao fechar o menu e abrir a engrenagem novamente, o estado retorna ao primeiro nível. A dica continua visível: **“MOUSE OK.RU ATIVO · SETAS ATÉ ⚙ QUALIDADE · OK CLICA · AZUL DESLIGA”**.
+
+A rolagem usa foco do elemento + `scrollIntoView({ block: 'nearest' })` e correção do `scrollTop` dos contêineres roláveis ancestrais. Não depende de arrastar a barra de rolagem do site. O app mantém a barra JOJO de reprodução e os atalhos de busca.
+
+Os nomes numéricos variam conforme a fonte: formatos comuns vão de 144p até 1080p, com 1440p/2160p (4K) em alguns vídeos; a documentação pública do OK também descreve seleção de qualquer qualidade disponível até Ultra HD. Valide em uma TV física porque o DOM e o menu podem mudar entre versões do OK.ru/WebView, e iframes de outra origem não podem ser inspecionados pela página externa.
 
 ### Bilibili: fechar o pop-out
 
@@ -77,4 +84,19 @@ Promise.resolve($0.play())
 ```
 
 Não envie URLs completas de mídia ou tokens; o diagnóstico do app omite query strings dos iframes.
+
+### Diagnóstico de players na Conta
+
+Em **CONTA → TESTAR PLAYERS**, a TV abre uma tela de diagnóstico local com uma amostra para cada engine/provedor atualmente suportado:
+
+- Media3: MP4, arquivo genérico, HLS e DASH.
+- Embeds: YouTube, OK.ru, Bilibili TV, Dailymotion, VK Video, Youku e Archive.org.
+
+Abra cada amostra, confira imagem e áudio e volte para marcar **FUNCIONOU** ou **FALHOU**. O app também mostra estados automáticos de carregamento, página aberta, player pronto, reprodução, erro HTTP ou falha de carregamento. A página aberta, por si só, não confirma que o vídeo começou a tocar: faça a conferência visual e de áudio.
+
+O campo **TESTAR UM LINK DO SEU ACERVO** permite colar uma URL HTTPS dos provedores listados ou um arquivo direto MP4/M3U8/MPD. O link é usado somente na sessão local de teste e não é cadastrado no Acervo nem enviado ao Oracle. A tela não grava posição de teste em Continuar Assistindo.
+
+As amostras são públicas, mas podem sofrer bloqueio regional, remoção, restrição de incorporação ou indisponibilidade temporária. Um teste que falha em uma amostra não significa automaticamente que todos os vídeos daquele provedor falham.
+
+**YouTube:** o parser aceita `youtube.com`, `youtu.be` e as variantes `youtube-nocookie.com` com e sem `www`, além do host móvel. O teste usa o mesmo embed privacy-enhanced usado na normalização do Acervo. A API oficial do YouTube não oferece mais comandos para forçar/consultar a qualidade do stream; ela ajusta automaticamente conforme a conexão e o dispositivo.
 

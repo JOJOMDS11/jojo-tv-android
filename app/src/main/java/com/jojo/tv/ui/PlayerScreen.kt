@@ -682,8 +682,13 @@ private const val BILIBILI_NAV_JS = """
 private const val OKRU_QUALITY_NAV_JS = """
 (function (command) {
   var w = window;
-  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null });
-  var qualityText = /(?:\bauto\b|\bdata\s*saving\b|\b\d{3,4}\s*p\b|\boriginal\b)/i;
+  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null, inOther: false });
+  if (typeof S.inOther !== 'boolean') S.inOther = false;
+  // Presets in the first screen + real resolution labels in the "Other" submenu.
+  // Numeric heights are intentionally open-ended; not every video offers every height.
+  var presetPattern = /^(?:auto(?:\s*[·•-]\s*\d{3,4}\s*p)?|data\s*(?:saving|saver)|high(?:er)?\s*(?:picture\s*)?quality|other|more|advanced|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)\b/i;
+  var backPattern = /^(?:back|voltar|назад)\b/i;
+  var renditionPattern = /(?:\b\d{3,4}\s*[pi]\b|\b\d{3,4}\s*[x×]\s*\d{3,4}\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i;
 
   function roots() {
     var out = [document], seen = [];
@@ -708,10 +713,26 @@ private const val OKRU_QUALITY_NAV_JS = """
   function label(el) {
     if (!el) return '';
     var value = (el.getAttribute && (
-      el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-value')
+      el.getAttribute('aria-label') || el.getAttribute('title') ||
+      el.getAttribute('data-value') || el.getAttribute('data-quality') ||
+      el.getAttribute('data-res')
     )) || '';
-    if (!value) value = el.innerText || el.textContent || '';
-    return String(value).replace(/\s+/g, ' ').trim();
+    if (!value) {
+      var raw = el.innerText || el.textContent || '';
+      // Ignore the explanatory sentence under labels such as "Data saving".
+      var lines = String(raw).split(/\n+/).map(function (line) {
+        return line.replace(/^[✓✔︎✔●•›»\s]+/, '').replace(/\s+/g, ' ').trim();
+      }).filter(Boolean);
+      value = lines[0] || raw;
+    }
+    value = String(value).replace(/^[✓✔︎✔●•›»\s]+/, '').replace(/\s+/g, ' ').trim();
+    // Some player builds put the title and its explanation on a single line.
+    var preset = value.match(/^(?:auto(?:\s*[·•-]\s*\d{3,4}\s*p)?|data\s*(?:saving|saver)|high(?:er)?\s*(?:picture\s*)?quality|other|more|advanced|авто|эконом\w*|высок\w*\s+качеств\w*|друг\w*|дополнительно)/i);
+    if (preset) return preset[0];
+    var back = value.match(/^(?:back|voltar|назад)\b/i);
+    if (back) return back[0];
+    var rendition = value.match(/(?:\b\d{3,4}\s*[pi]\b|\b\d{3,4}\s*[x×]\s*\d{3,4}\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i);
+    return rendition ? rendition[0] : value;
   }
 
   function visible(el) {
@@ -731,7 +752,8 @@ private const val OKRU_QUALITY_NAV_JS = """
     catch (_) { return false; }
   }
 
-  function options() {
+  function options(submenuMode) {
+    var inSubmenu = typeof submenuMode === 'boolean' ? submenuMode : S.inOther;
     var out = [];
     roots().forEach(function (root) {
       if (!root.querySelectorAll) return;
@@ -741,7 +763,13 @@ private const val OKRU_QUALITY_NAV_JS = """
       );
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i], text = label(el);
-        if (!visible(el) || !interactive(el) || text.length > 54 || !qualityText.test(text)) continue;
+        var isPreset = presetPattern.test(text);
+        var isBack = backPattern.test(text);
+        var isRendition = renditionPattern.test(text);
+        var recognized = isPreset || isRendition || (S.inOther && isBack);
+        // Once "Other" is opened, ignore the parent presets and navigate the rendition list.
+        if (inSubmenu ? (isPreset || (!isRendition && !isBack)) : (!isPreset || isBack)) continue;
+        if (!recognized || !visible(el) || !interactive(el) || text.length > 54) continue;
         var rect = el.getBoundingClientRect();
         if (rect.height > 88 || rect.width > (w.innerWidth || 99999) * 0.9) continue;
         var duplicate = out.some(function (old) {
@@ -758,7 +786,8 @@ private const val OKRU_QUALITY_NAV_JS = """
     // Evita escolher o contêiner inteiro quando ele contém opções menores individuais.
     out = out.filter(function (el) {
       return !out.some(function (child) {
-        return child !== el && el.contains(child) && qualityText.test(label(child));
+        return child !== el && el.contains(child) &&
+          (presetPattern.test(label(child)) || renditionPattern.test(label(child)) || (inSubmenu && backPattern.test(label(child))));
       });
     });
     out.sort(function (a, b) {
@@ -800,8 +829,18 @@ private const val OKRU_QUALITY_NAV_JS = """
   }
 
   function currentOptions() {
-    var list = options();
-    return list.length >= 2 ? list : [];
+    var list = options(S.inOther);
+    // Other may animate/load asynchronously. Do not leave submenu mode just because
+    // its resolutions have not appeared yet; reset only when the preset menu is visible again.
+    if (!list.length && S.inOther) {
+      var presets = options(false);
+      if (presets.length >= 2) {
+        S.inOther = false;
+        S.active = null;
+        list = presets;
+      }
+    }
+    return list.length >= (S.inOther ? 1 : 2) ? list : [];
   }
 
   if (command === 'up' || command === 'down') {
@@ -833,6 +872,15 @@ private const val OKRU_QUALITY_NAV_JS = """
       reveal(target);
       target.click();
       S.active = null;
+      if (/^(?:other|more|advanced|друг\w*|дополнительно)\b/i.test(label(target))) {
+        S.inOther = true;
+        return 'more:' + label(target).slice(0, 42);
+      }
+      if (backPattern.test(label(target))) {
+        S.inOther = false;
+        return 'back:' + label(target).slice(0, 42);
+      }
+      S.inOther = false;
       return 'activated:' + label(target).slice(0, 42);
     } catch (_) { return 'none'; }
   }
@@ -899,6 +947,7 @@ fun PlayerScreen(
     onDeviceRevoked: () -> Unit,
     onSessionExpired: () -> Unit,
     onProgress: (positionMillis: Long, durationMillis: Long) -> Unit = { _, _ -> },
+    onDiagnosticStatus: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -937,6 +986,7 @@ fun PlayerScreen(
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
+    val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
@@ -1346,11 +1396,16 @@ fun PlayerScreen(
                     if (isOkRu) {
                         web.evaluateJavascript(okRuQualityNavScript("activate")) { raw ->
                             val result = raw?.trim('"').orEmpty()
-                            if (!result.startsWith("activated:")) {
-                                clickVirtualPointer()
-                            } else {
+                            if (result.startsWith("more:")) {
+                                transportToast = (transportToast.first + 1) to
+                                    "OUTRAS QUALIDADES · ↑/↓ PARA ESCOLHER · OK CONFIRMA"
+                            } else if (result.startsWith("back:")) {
+                                transportToast = (transportToast.first + 1) to "MENU DE QUALIDADE"
+                            } else if (result.startsWith("activated:")) {
                                 transportToast = (transportToast.first + 1) to
                                     "QUALIDADE SELECIONADA · " + result.substringAfter(':')
+                            } else {
+                                clickVirtualPointer()
                             }
                         }
                     } else {
@@ -1486,10 +1541,12 @@ fun PlayerScreen(
                         override fun onPlaybackStateChanged(playbackState: Int) {
                             nativeBuffering = playbackState == Player.STATE_BUFFERING ||
                                 playbackState == Player.STATE_IDLE
+                            if (playbackState == Player.STATE_BUFFERING) diagnosticStatusNow.value("BUFFERING")
                             when (playbackState) {
                                 Player.STATE_READY -> {
                                     nativeError = ""
                                     nativeBuffering = false
+                                    diagnosticStatusNow.value("PLAYER_READY")
                                     // Reassert play after the media becomes ready. This is important
                                     // for live playlists that report READY after the initial buffer.
                                     if (!player.isPlaying && player.playWhenReady) player.play()
@@ -1501,11 +1558,16 @@ fun PlayerScreen(
                             }
                         }
 
+                        override fun onIsPlayingChanged(isPlaying: Boolean) {
+                            if (isPlaying) diagnosticStatusNow.value("PLAYING")
+                        }
+
                         override fun onPlayerError(error: PlaybackException) {
                             nativeBuffering = false
                             nativeError = error.localizedMessage
                                 ?: error.cause?.localizedMessage
                                 ?: "O player não conseguiu iniciar esta transmissão."
+                            diagnosticStatusNow.value("ERROR: $nativeError")
                         }
                     }
                     player.addListener(listener)
@@ -1649,10 +1711,12 @@ fun PlayerScreen(
                                             pageLoading = true
                                             webError = ""
                                         }
+                                        diagnosticStatusNow.value("LOADING")
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         if (!isBilibili) pageLoading = false
+                                        diagnosticStatusNow.value("PAGE_LOADED")
                                         view?.requestFocus()
                                         // O player pode inserir o <video> depois do carregamento principal.
                                         view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
@@ -1667,11 +1731,24 @@ fun PlayerScreen(
                                     ) {
                                         if (request?.isForMainFrame == true) {
                                             pageLoading = false
+                                            val description = error?.description?.toString().orEmpty()
+                                            diagnosticStatusNow.value("ERROR: $description")
                                             webError = if (isOkRu) {
                                                 "O OK.ru não conseguiu carregar este vídeo. Confira a conexão ou tente outra fonte."
                                             } else {
                                                 "O provedor não conseguiu carregar o vídeo. Confira a conexão e tente novamente."
                                             }
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: android.webkit.WebResourceResponse?,
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            val code = errorResponse?.statusCode ?: 0
+                                            diagnosticStatusNow.value("HTTP $code")
                                         }
                                     }
 

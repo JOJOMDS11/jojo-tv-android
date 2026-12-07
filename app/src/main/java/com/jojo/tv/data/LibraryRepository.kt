@@ -900,7 +900,9 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val provider = when {
             host == "ok.ru" || host.endsWith(".ok.ru") -> "okru"
             host == "bilibili.tv" || host.endsWith(".bilibili.tv") -> "bilibili"
-            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> "youtube"
+            host == "youtube.com" || host.endsWith(".youtube.com") ||
+                host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com") ||
+                host == "youtu.be" -> "youtube"
             host == "dailymotion.com" || host.endsWith(".dailymotion.com") || host == "dai.ly" -> "dailymotion"
             host == "vk.com" || host.endsWith(".vk.com") || host == "vkvideo.ru" || host.endsWith(".vkvideo.ru") -> "vk"
             host == "v.youku.com" || host == "player.youku.com" -> "youku"
@@ -988,7 +990,11 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val knownHosts = mapOf(
             "okru" to setOf("ok.ru", "www.ok.ru", "m.ok.ru"),
             "bilibili" to setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"),
-            "youtube" to setOf("youtube.com", "www.youtube.com", "www.youtube-nocookie.com", "youtu.be"),
+            "youtube" to setOf(
+                "youtube.com", "www.youtube.com", "m.youtube.com",
+                "youtube-nocookie.com", "www.youtube-nocookie.com", "m.youtube-nocookie.com",
+                "youtu.be",
+            ),
             "dailymotion" to setOf("dailymotion.com", "www.dailymotion.com", "geo.dailymotion.com", "dai.ly"),
             "vk" to setOf("vkvideo.ru", "www.vkvideo.ru", "vk.ru", "www.vk.ru", "vk.com", "www.vk.com"),
             "youku" to setOf("v.youku.com", "player.youku.com"),

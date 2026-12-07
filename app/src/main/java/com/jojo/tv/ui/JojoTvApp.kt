@@ -152,6 +152,114 @@ private data class PendingPlayerHelp(
     val startMillis: Long = 0L,
 )
 
+private data class PlayerTestCase(
+    val id: String,
+    val provider: String,
+    val title: String,
+    val detail: String,
+    val grant: PlaybackGrant,
+)
+
+private val PlayerTestCases = listOf(
+    PlayerTestCase("native-mp4", "MEDIA3 · MP4", "Vídeo MP4 direto", "Big Buck Bunny · fluxo progressivo",
+        PlaybackGrant("Teste MP4 · Big Buck Bunny", "mp4", "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4", eventId = "player-test-native-mp4")),
+    PlayerTestCase("native-file", "MEDIA3 · FILE", "Arquivo genérico", "Mesmo fluxo de referência pelo caminho genérico do Media3",
+        PlaybackGrant("Teste FILE · Big Buck Bunny", "file", "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4", eventId = "player-test-native-file")),
+    PlayerTestCase("native-hls", "MEDIA3 · HLS", "Playlist HLS", "Mux test stream · manifesto .m3u8",
+        PlaybackGrant("Teste HLS · Mux", "hls", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", eventId = "player-test-native-hls")),
+    PlayerTestCase("native-dash", "MEDIA3 · DASH", "Manifesto MPEG-DASH", "Shaka demo · manifesto .mpd",
+        PlaybackGrant("Teste DASH · Shaka", "dash", "https://storage.googleapis.com/shaka-demo-assets/angel-one/dash.mpd", eventId = "player-test-native-dash")),
+    PlayerTestCase("youtube", "YOUTUBE", "YouTube · player incorporado", "Vídeo de demonstração oficial do Google Developers",
+        PlaybackGrant("Teste YouTube · IFrame", "iframe", "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?playsinline=1",
+            setOf("youtube-nocookie.com", "www.youtube-nocookie.com", "youtube.com", "www.youtube.com", "m.youtube.com"), eventId = "player-test-youtube")),
+    PlayerTestCase("okru", "OK.RU", "OK.ru · vídeo incorporado", "Link público de demonstração · controles e qualidade",
+        PlaybackGrant("Teste OK.ru", "iframe", "https://ok.ru/videoembed/8744642677376?nochat=1",
+            setOf("ok.ru", "www.ok.ru", "m.ok.ru"), eventId = "player-test-okru")),
+    PlayerTestCase("bilibili-tv", "BILIBILI TV", "Bilibili TV · player web", "Vídeo público de demonstração da versão TV",
+        PlaybackGrant("Teste Bilibili TV", "iframe", "https://www.bilibili.tv/en/video/4800674297027584",
+            setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"), eventId = "player-test-bilibili-tv")),
+    PlayerTestCase("dailymotion", "DAILYMOTION", "Dailymotion · embed", "Vídeo usado na documentação oficial de embed",
+        PlaybackGrant("Teste Dailymotion", "iframe", "https://www.dailymotion.com/embed/video/x7tgad0",
+            setOf("dailymotion.com", "www.dailymotion.com", "geo.dailymotion.com", "dai.ly"), eventId = "player-test-dailymotion")),
+    PlayerTestCase("vk-video", "VK VIDEO", "VK Video · iframe", "Exemplo de embed publicado em documentação universitária",
+        PlaybackGrant("Teste VK Video", "iframe", "https://vkvideo.ru/video_ext.php?oid=-17791956&id=456240206&hash=84933b06c88f922f&hd=3",
+            setOf("vkvideo.ru", "www.vkvideo.ru", "vk.com", "www.vk.com", "vk.ru", "www.vk.ru"), eventId = "player-test-vk")),
+    PlayerTestCase("youku", "YOUKU", "Youku · iframe", "Exemplo de URL player.youku.com/embed",
+        PlaybackGrant("Teste Youku", "iframe", "https://player.youku.com/embed/XMzc0Mzg4NTE5Mg==",
+            setOf("v.youku.com", "player.youku.com"), eventId = "player-test-youku")),
+    PlayerTestCase("archive", "INTERNET ARCHIVE", "Archive.org · player incorporado", "Big Buck Bunny · página embed do acervo",
+        PlaybackGrant("Teste Internet Archive", "iframe", "https://archive.org/embed/BigBuckBunny_124",
+            setOf("archive.org", "www.archive.org"), eventId = "player-test-archive")),
+)
+
+/** Aceita links HTTPS dos provedores suportados ou arquivos diretos MP4/HLS/DASH. */
+private fun customPlayerTestCase(raw: String): PlayerTestCase? {
+    val safe = raw.trim()
+    val uri = runCatching { java.net.URI(safe) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("https", true) || uri.userInfo != null) return null
+    val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+    val path = uri.path.orEmpty()
+    val lowerPath = path.lowercase(Locale.ROOT)
+    val title = "Teste personalizado · $host"
+    val grant = when {
+        host == "youtube.com" || host.endsWith(".youtube.com") ||
+            host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com") || host == "youtu.be" -> {
+            val id = Regex("(?:youtu\\.be/|youtube(?:-nocookie)?\\.com/(?:embed/|shorts/|live/|watch\\?.*v=))([A-Za-z0-9_-]{11})")
+                .find(safe)?.groupValues?.getOrNull(1) ?: return null
+            PlaybackGrant(title, "iframe", "https://www.youtube-nocookie.com/embed/$id?playsinline=1",
+                setOf("youtube-nocookie.com", "www.youtube-nocookie.com", "youtube.com", "www.youtube.com", "m.youtube.com"), eventId = "player-test-custom")
+        }
+        host == "ok.ru" || host.endsWith(".ok.ru") -> {
+            val id = Regex("/video(?:embed)?/(\\d{8,20})").find(path)?.groupValues?.getOrNull(1) ?: return null
+            PlaybackGrant(title, "iframe", "https://ok.ru/videoembed/$id?nochat=1",
+                setOf("ok.ru", "www.ok.ru", "m.ok.ru"), eventId = "player-test-custom")
+        }
+        host == "bilibili.tv" || host.endsWith(".bilibili.tv") -> {
+            if (!path.contains("/video/")) return null
+            PlaybackGrant(title, "iframe", safe, setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"), eventId = "player-test-custom")
+        }
+        host == "dailymotion.com" || host.endsWith(".dailymotion.com") || host == "dai.ly" -> {
+            val id = Regex("(?:video/|dai\\.ly/)([A-Za-z0-9]{5,40})").find(safe)?.groupValues?.getOrNull(1) ?: return null
+            PlaybackGrant(title, "iframe", "https://www.dailymotion.com/embed/video/$id",
+                setOf("dailymotion.com", "www.dailymotion.com", "geo.dailymotion.com", "dai.ly"), eventId = "player-test-custom")
+        }
+        host == "vk.com" || host.endsWith(".vk.com") || host == "vkvideo.ru" || host.endsWith(".vkvideo.ru") ||
+            host == "vk.ru" || host.endsWith(".vk.ru") -> {
+            if (!lowerPath.contains("video_ext.php")) return null
+            PlaybackGrant(title, "iframe", safe,
+                setOf("vkvideo.ru", "www.vkvideo.ru", "vk.com", "www.vk.com", "vk.ru", "www.vk.ru"), eventId = "player-test-custom")
+        }
+        host == "v.youku.com" || host == "player.youku.com" -> {
+            val id = Regex("(?:/embed/|/v_show/id_)([A-Za-z0-9=]+)").find(safe)?.groupValues?.getOrNull(1) ?: return null
+            PlaybackGrant(title, "iframe", "https://player.youku.com/embed/$id",
+                setOf("v.youku.com", "player.youku.com"), eventId = "player-test-custom")
+        }
+        host == "archive.org" || host.endsWith(".archive.org") -> {
+            val mediaType = when {
+                lowerPath.endsWith(".m3u8") -> "hls"
+                lowerPath.endsWith(".mpd") -> "dash"
+                lowerPath.endsWith(".mp4") || lowerPath.endsWith(".m4v") -> "mp4"
+                lowerPath.endsWith(".mkv") -> "file"
+                lowerPath.startsWith("/embed/") || lowerPath.startsWith("/details/") -> "iframe"
+                else -> return null
+            }
+            PlaybackGrant(title, mediaType, safe, setOf("archive.org", "www.archive.org"), eventId = "player-test-custom")
+        }
+        lowerPath.endsWith(".m3u8") -> PlaybackGrant(title, "hls", safe, eventId = "player-test-custom")
+        lowerPath.endsWith(".mpd") -> PlaybackGrant(title, "dash", safe, eventId = "player-test-custom")
+        lowerPath.endsWith(".mp4") || lowerPath.endsWith(".m4v") -> PlaybackGrant(title, "mp4", safe, eventId = "player-test-custom")
+        lowerPath.endsWith(".mkv") -> PlaybackGrant(title, "file", safe, eventId = "player-test-custom")
+        else -> return null
+    }
+    return PlayerTestCase(
+        id = "custom-" + safe.hashCode(),
+        provider = host.uppercase(Locale.ROOT),
+        title = "Link que você colou",
+        detail = "Teste local do player; não é salvo no Acervo.",
+        grant = grant,
+    )
+}
+
 /** Catálogos antigos ainda podem trazer o arquivo principal ou o Bilibili em campos separados. */
 private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = buildList {
     addAll(sources)
@@ -220,7 +328,7 @@ private fun mergeLinkedFightCard(
 private const val AEW_WORLDS_END_ARTWORK =
     "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
 
-private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PAIR }
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PLAYER_TESTS, PAIR }
 
 @Composable
 fun JojoTvApp() {
@@ -268,6 +376,8 @@ fun JojoTvApp() {
     var checkoutUrl by remember { mutableStateOf("") }
     var busyMessage by remember { mutableStateOf("") }
     var playbackGrant by remember { mutableStateOf<PlaybackGrant?>(null) }
+    var activePlayerTestId by remember { mutableStateOf<String?>(null) }
+    var playerTestStatuses by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var availableUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf("") }
@@ -578,6 +688,7 @@ fun JojoTvApp() {
     fun closeCurrentPlayback() {
         val active = playbackGrant
         playbackGrant = null
+        activePlayerTestId = null
         if (active != null) vault.clearWatchSession(active.eventId)
         val device = deviceToken
         if (active != null && active.sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$")) && !device.isNullOrBlank()) {
@@ -1131,6 +1242,10 @@ fun JojoTvApp() {
         }
     }
 
+    BackHandler(enabled = destination == Destination.PLAYER_TESTS && playbackGrant == null) {
+        destination = Destination.ACCOUNT
+    }
+
     BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
         when {
             selectedSourceSelection != null -> selectedSourceSelection = null
@@ -1169,19 +1284,26 @@ fun JojoTvApp() {
                     busyMessage = "A sessão deste PPV expirou por inatividade. Abra o evento novamente."
                 },
                 onProgress = { position, duration ->
-                    val eventId = activeGrant.eventId
-                    if (eventId.isNotBlank()) {
-                        if (duration > 0L && position >= duration - 45_000L) {
-                            tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").remove("resume_company").apply()
-                            if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
-                        } else if (position >= 10_000L) {
-                            tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
-                            val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
-                            continueWatchingEvent = knownEvents.firstOrNull { it.id == eventId }
-                                ?: continueWatchingEvent?.takeIf { it.id == eventId }
-                            continueWatchingPosition = position
+                    // Player tests are isolated: never persist a sample URL as "Continuar assistindo".
+                    if (activePlayerTestId == null) {
+                        val eventId = activeGrant.eventId
+                        if (eventId.isNotBlank()) {
+                            if (duration > 0L && position >= duration - 45_000L) {
+                                tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").remove("resume_company").apply()
+                                if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
+                            } else if (position >= 10_000L) {
+                                tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
+                                val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+                                continueWatchingEvent = knownEvents.firstOrNull { it.id == eventId }
+                                    ?: continueWatchingEvent?.takeIf { it.id == eventId }
+                                continueWatchingPosition = position
+                            }
                         }
                     }
+                },
+                onDiagnosticStatus = { status ->
+                    val testId = activePlayerTestId
+                    if (testId != null) playerTestStatuses = playerTestStatuses + (testId to status)
                 },
             )
         } else Column(Modifier.fillMaxSize()) {
@@ -1338,6 +1460,27 @@ fun JojoTvApp() {
                     onDisconnect = { disconnectConfirm = true },
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                     onOpenProduct = { selectedProduct = productWithCover(it) },
+                    onTestPlayers = { destination = Destination.PLAYER_TESTS },
+                )
+                Destination.PLAYER_TESTS -> TestPlayersScreen(
+                    statuses = playerTestStatuses,
+                    onBack = { destination = Destination.ACCOUNT },
+                    onTest = { test ->
+                        activePlayerTestId = test.id
+                        playerTestStatuses = playerTestStatuses + (test.id to "LOADING")
+                        playbackGrant = test.grant
+                    },
+                    onMark = { id, result -> playerTestStatuses = playerTestStatuses + (id to result) },
+                    onTestCustom = { raw ->
+                        val custom = customPlayerTestCase(raw)
+                        if (custom == null) false
+                        else {
+                            activePlayerTestId = custom.id
+                            playerTestStatuses = playerTestStatuses + (custom.id to "LOADING")
+                            playbackGrant = custom.grant
+                            true
+                        }
+                    },
                 )
                 Destination.PREFERENCES -> TvPreferencesScreen(
                     favoriteCompanies = favoriteCompanies,
@@ -1681,7 +1824,7 @@ private fun TopBar(
             }
         }
         FocusAction("SURPREENDA-ME", compact = true, primary = true, onClick = onSurprise)
-        FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination in setOf(Destination.PAIR, Destination.ACCOUNT, Destination.PREFERENCES), compact = true, accent = true, onClick = onConnect)
+        FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination in setOf(Destination.PAIR, Destination.ACCOUNT, Destination.PREFERENCES, Destination.PLAYER_TESTS), compact = true, accent = true, onClick = onConnect)
     }
 }
 
@@ -3678,6 +3821,7 @@ private fun AccountScreen(
     onDisconnect: () -> Unit,
     onPair: () -> Unit,
     onOpenProduct: (PpvProduct) -> Unit,
+    onTestPlayers: () -> Unit,
 ) {
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -3697,6 +3841,7 @@ private fun AccountScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 FocusAction("PREFERÊNCIAS DESTA TV", accent = true, onClick = onPreferences)
+                FocusAction("TESTAR PLAYERS", primary = true, onClick = onTestPlayers)
                 if (connected) {
                     FocusAction("ATUALIZAR COMPRAS", onClick = onRefresh)
                     FocusAction("ABRIR JOJO WATCH", primary = true, onClick = onWatch)
@@ -3743,6 +3888,143 @@ private fun AccountScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+private fun TestPlayersScreen(
+    statuses: Map<String, String>,
+    onBack: () -> Unit,
+    onTest: (PlayerTestCase) -> Unit,
+    onMark: (String, String) -> Unit,
+    onTestCustom: (String) -> Boolean,
+) {
+    var customUrl by remember { mutableStateOf("") }
+    var customMessage by remember { mutableStateOf("") }
+    var lastCustomTestId by remember { mutableStateOf<String?>(null) }
+
+    fun statusLabel(raw: String?): String = when {
+        raw.isNullOrBlank() -> "AINDA NÃO TESTADO"
+        raw == "LOADING" -> "ABRINDO PLAYER…"
+        raw == "BUFFERING" -> "CARREGANDO VÍDEO…"
+        raw == "PAGE_LOADED" -> "PÁGINA ABERTA · CONFIRA IMAGEM E ÁUDIO"
+        raw == "PLAYER_READY" -> "PLAYER PRONTO"
+        raw == "PLAYING" -> "REPRODUZINDO"
+        raw == "OK MANUAL" -> "FUNCIONOU · CONFIRMADO POR VOCÊ"
+        raw == "FALHA MANUAL" -> "NÃO FUNCIONOU · CONFIRMADO POR VOCÊ"
+        raw.startsWith("ERROR:") -> raw
+        else -> raw
+    }
+
+    fun statusColor(raw: String?): Color = when {
+        raw == "PLAYING" || raw == "PLAYER_READY" || raw == "OK MANUAL" -> Color(0xFF39D98A)
+        raw == "FALHA MANUAL" || raw?.startsWith("ERROR:") == true || raw?.startsWith("HTTP ") == true -> Color(0xFFFF7777)
+        else -> Muted
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("TESTAR PLAYERS", color = Gold, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text(
+                        "Abra um vídeo de referência em cada mecanismo e confira se aparece imagem e áudio nesta TV.",
+                        color = Muted,
+                        fontSize = 14.sp,
+                    )
+                }
+                FocusAction("VOLTAR À CONTA", compact = true, onClick = onBack)
+            }
+        }
+        item {
+            androidx.tv.material3.Text(
+                "MOTORES NATIVOS · MP4 / HLS / DASH",
+                color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            )
+            androidx.tv.material3.Text(
+                "Usam o Media3 do Android TV. Se estes três falharem, o problema pode ser do formato, da conexão ou do decoder do aparelho.",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        items(PlayerTestCases, key = { it.id }) { test ->
+            val rawStatus = statuses[test.id]
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        androidx.tv.material3.Text(test.provider, color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text(test.title, color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        androidx.tv.material3.Text(test.detail, color = Muted, fontSize = 12.sp)
+                        androidx.tv.material3.Text(statusLabel(rawStatus), color = statusColor(rawStatus), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        FocusAction("TESTAR", primary = true, compact = true, onClick = { onTest(test) })
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FocusAction("FUNCIONOU", compact = true, onClick = { onMark(test.id, "OK MANUAL") })
+                            FocusAction("FALHOU", compact = true, accent = true, onClick = { onMark(test.id, "FALHA MANUAL") })
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel2).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.tv.material3.Text("TESTAR UM LINK DO SEU ACERVO", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(
+                    "Cole aqui a URL que não está aparecendo. O teste abre a fonte nesta TV sem gravá-la no Acervo.",
+                    color = Muted, fontSize = 12.sp,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SearchField(
+                        value = customUrl,
+                        onValueChange = { customUrl = it; customMessage = "" },
+                        placeholder = "https://…",
+                        modifier = Modifier.weight(1f),
+                    )
+                    FocusAction("TESTAR LINK", primary = true, onClick = {
+                        customMessage = if (customUrl.isBlank()) {
+                            "Cole uma URL HTTPS primeiro."
+                        } else if (onTestCustom(customUrl)) {
+                            lastCustomTestId = "custom-" + customUrl.trim().hashCode()
+                            customUrl = ""
+                            "Player aberto. Confira a imagem e o áudio; ao voltar, marque o resultado."
+                        } else {
+                            "Link não reconhecido. Use HTTPS de um provedor listado ou um arquivo MP4, M3U8 ou MPD."
+                        }
+                    })
+                }
+                if (customMessage.isNotBlank()) androidx.tv.material3.Text(customMessage, color = Muted, fontSize = 12.sp)
+                lastCustomTestId?.let { id ->
+                    val rawStatus = statuses[id]
+                    androidx.tv.material3.Text(
+                        "ÚLTIMO LINK · ${statusLabel(rawStatus)}",
+                        color = statusColor(rawStatus),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FocusAction("FUNCIONOU", compact = true, onClick = { onMark(id, "OK MANUAL") })
+                        FocusAction("FALHOU", compact = true, accent = true, onClick = { onMark(id, "FALHA MANUAL") })
+                    }
+                }
+            }
+        }
+        item {
+            androidx.tv.material3.Text(
+                "IMPORTANTE: uma amostra pode estar bloqueada por região, removida, privada ou exigir login. Isso não prova sozinha que o provedor inteiro falha. 'PÁGINA ABERTA' significa que o site abriu; confirme visualmente se o vídeo realmente toca e marque FUNCIONOU ou FALHOU.",
+                color = Muted, fontSize = 11.sp,
+            )
         }
     }
 }
