@@ -4038,7 +4038,7 @@ private fun EventDetail(
                 }
                 if (linkedFights > 0) {
                     androidx.tv.material3.Text(
-                        "● $linkedFights luta(s) individual(is) com vídeo próprio · clique em VER LUTAS para escolher",
+                        "● $linkedFights luta(s) individual(is) disponível(is) neste show · clique em VER LUTAS para escolher",
                         color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     )
                 }
