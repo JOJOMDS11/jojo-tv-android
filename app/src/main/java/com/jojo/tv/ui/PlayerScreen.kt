@@ -847,7 +847,7 @@ private fun bilibiliNavScript(command: String): String =
     BILIBILI_NAV_JS.replace("__CMD__", "'" + command + "'")
 
 /** Fator visual do ponteiro compacto do OK.ru; não altera a coordenada usada para clicar. */
-private const val OKRU_CURSOR_SCALE = 0.42f
+private const val OKRU_CURSOR_SCALE = 0.40f
 
 /** Estado mostrado na barra de controle própria (posição/duração em segundos). */
 private data class TransportInfo(val position: Int, val duration: Int, val paused: Boolean, val label: String)
