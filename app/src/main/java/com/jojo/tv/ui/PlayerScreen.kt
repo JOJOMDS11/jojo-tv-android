@@ -1321,19 +1321,21 @@ fun PlayerScreen(
                 KeyEvent.KEYCODE_DPAD_LEFT,
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     val web = webHolder[0] ?: return@cursorHandler true
-                    if (isOkRu && event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
-                        val command = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) "up" else "down"
+                    val keyCode = event.keyCode
+                    val repeatCount = event.repeatCount
+                    if (isOkRu && keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
+                        val command = if (keyCode == KeyEvent.KEYCODE_DPAD_UP) "up" else "down"
                         web.evaluateJavascript(okRuQualityNavScript(command)) { raw ->
                             val result = raw?.trim('"').orEmpty()
                             if (result == "none") {
-                                moveVirtualPointer(event.keyCode, event.repeatCount)
+                                moveVirtualPointer(keyCode, repeatCount)
                             } else if (result.startsWith("moved:")) {
                                 transportToast = (transportToast.first + 1) to
                                     "QUALIDADE · " + result.substringAfter(':')
                             }
                         }
                     } else {
-                        moveVirtualPointer(event.keyCode, event.repeatCount)
+                        moveVirtualPointer(keyCode, repeatCount)
                     }
                     return@cursorHandler true
                 }
