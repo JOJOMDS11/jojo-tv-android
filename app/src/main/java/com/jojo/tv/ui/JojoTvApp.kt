@@ -1284,17 +1284,20 @@ fun JojoTvApp() {
                     busyMessage = "A sessão deste PPV expirou por inatividade. Abra o evento novamente."
                 },
                 onProgress = { position, duration ->
-                    val eventId = activeGrant.eventId
-                    if (eventId.isNotBlank()) {
-                        if (duration > 0L && position >= duration - 45_000L) {
-                            tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").remove("resume_company").apply()
-                            if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
-                        } else if (position >= 10_000L) {
-                            tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
-                            val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
-                            continueWatchingEvent = knownEvents.firstOrNull { it.id == eventId }
-                                ?: continueWatchingEvent?.takeIf { it.id == eventId }
-                            continueWatchingPosition = position
+                    // Player tests are isolated: never persist a sample URL as "Continuar assistindo".
+                    if (activePlayerTestId == null) {
+                        val eventId = activeGrant.eventId
+                        if (eventId.isNotBlank()) {
+                            if (duration > 0L && position >= duration - 45_000L) {
+                                tvPreferences.edit().remove("resume_$eventId").remove("resume_event_id").remove("resume_company").apply()
+                                if (continueWatchingEvent?.id == eventId) { continueWatchingEvent = null; continueWatchingPosition = 0L }
+                            } else if (position >= 10_000L) {
+                                tvPreferences.edit().putLong("resume_$eventId", position).putString("resume_event_id", eventId).apply()
+                                val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+                                continueWatchingEvent = knownEvents.firstOrNull { it.id == eventId }
+                                    ?: continueWatchingEvent?.takeIf { it.id == eventId }
+                                continueWatchingPosition = position
+                            }
                         }
                     }
                 },
