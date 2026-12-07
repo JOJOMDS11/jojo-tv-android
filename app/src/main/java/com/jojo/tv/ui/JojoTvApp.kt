@@ -566,15 +566,16 @@ fun JojoTvApp() {
         }
         val ratedCard = linkedRated.map { it.toFightCardMatch() }
         val individualCard = linkedIds.sortedBy { it.matchOrder }.map { it.toFightCardMatch() }
-        val allLinked = (ratedCard + individualCard).distinctBy { match ->
-            match.id.takeIf(String::isNotBlank)?.let { "id:$it" }
-                ?: "title:${normalizeArtworkTitle(match.title.ifBlank { match.participants })}"
-        }
         fun sameFight(a: FightCardMatch, b: FightCardMatch): Boolean =
             (a.id.isNotBlank() && b.id.isNotBlank() && a.id.equals(b.id, true)) ||
                 normalizeArtworkTitle(a.title) == normalizeArtworkTitle(b.title) ||
                 (a.participants.isNotBlank() && b.participants.isNotBlank() &&
                     normalizeArtworkTitle(a.participants) == normalizeArtworkTitle(b.participants))
+        val allLinked = buildList {
+            (ratedCard + individualCard).forEach { candidate ->
+                if (none { sameFight(it, candidate) }) add(candidate)
+            }
+        }
 
         val enrichedBaseCard = base.fightCard.map { existing ->
             val rated = ratedCard.firstOrNull { sameFight(existing, it) }
@@ -2413,10 +2414,9 @@ private fun LegendaryScreen(
             .values.map { group ->
                 val event = group.first().first
                 val linked = group.map { it.second }.distinctBy { it.id }
-                val highlight = linked.maxWithOrNull(
-                    compareBy<LegendaryMatch> { it.stars ?: -1.0 }
-                        .thenBy { it.cage ?: -1.0 }
-                )
+                val highlight = linked.maxByOrNull { match ->
+                    maxOf(match.stars ?: 0.0, (match.cage ?: 0.0) / 2.0)
+                }
                 Triple(event, linked, highlight)
             }
             .shuffled()
