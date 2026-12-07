@@ -2176,7 +2176,10 @@ private fun LegendaryScreen(
             (!onlyIndividualMatches || match.hasIndividualVideoPlayback()) &&
                 (selectedVideoType == "TODAS" ||
                 (selectedVideoType == "LUTAS INDIVIDUAIS" && match.hasIndividualVideoPlayback()) ||
-                (selectedVideoType == "SHOW COMPLETO" && !match.hasIndividualVideoPlayback())) &&
+                (selectedVideoType == "SHOW COMPLETO" && (
+                    match.videoShow != null ||
+                        eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true
+                    ))) &&
                 (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
                 (searchTokens.isEmpty() || run {
                     val event = eventsByMatch[match.id]
@@ -4030,7 +4033,9 @@ private fun EventDetail(
                     else "O show está no catálogo, mas ainda não há fonte de vídeo vinculada.",
                     color = if (sources.isNotEmpty()) Cyan else Muted, fontSize = 12.sp,
                 )
-                val linkedFights = event.fightCard.count { it.sources.isNotEmpty() }
+                val linkedFights = event.fightCard.count {
+                    it.sources.isNotEmpty() || (it.startSec > 0 && sources.isNotEmpty())
+                }
                 if (linkedFights > 0) {
                     androidx.tv.material3.Text(
                         "● $linkedFights luta(s) individual(is) com vídeo próprio · clique em VER LUTAS para escolher",
