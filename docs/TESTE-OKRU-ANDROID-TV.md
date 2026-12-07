@@ -32,7 +32,7 @@ O botão **AZUL** liga ou desliga o mouse virtual grande nos dois provedores. O 
 
 ### OK.ru: trocar qualidade ou fechar avisos
 
-O cursor virtual agora é compacto: o desenho ocupa aproximadamente **26 × 29 dp** dentro de uma área de toque de **32 × 38 dp**. O tamanho é regulado pela constante `OKRU_CURSOR_SCALE` em `PlayerScreen.kt` (padrão `0.42f`); para aumentar ou diminuir, ajuste essa escala. A posição de clique continua ancorada na ponta da seta, não no centro da caixa.
+O cursor virtual agora é compacto: o desenho ocupa aproximadamente **24 × 28 dp** dentro de uma área de toque de **32 × 38 dp**. O tamanho é regulado pela constante `OKRU_CURSOR_SCALE` em `PlayerScreen.kt` (padrão `0.40f`); para aumentar ou diminuir, ajuste essa escala. A posição de clique continua ancorada na ponta da seta, não no centro da caixa.
 
 Para mudar a qualidade, aperte **AZUL**, leve a ponta do cursor até a engrenagem **⚙** e pressione **OK**. Com o menu aberto, **↑ / ↓** percorrem as opções encontradas (por exemplo, Auto, Data saving · 360p e outras resoluções) e o item selecionado é trazido automaticamente para a área visível do menu. **OK** ativa a opção selecionada. Se o app não reconhecer a lista de qualidade naquele layout do site, as setas voltam a mover o cursor e OK envia o toque físico para a posição dele. A dica continua visível: **“MOUSE OK.RU ATIVO · SETAS ATÉ ⚙ QUALIDADE · OK CLICA · AZUL DESLIGA”**.
 
