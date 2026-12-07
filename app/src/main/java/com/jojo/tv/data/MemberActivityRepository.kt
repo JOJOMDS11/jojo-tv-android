@@ -30,7 +30,7 @@ class MemberActivityRepository(
     fun namespaceFor(deviceToken: String): String {
         require(deviceToken.isNotBlank()) { "A TV precisa estar pareada para sincronizar." }
         val digest = MessageDigest.getInstance("SHA-256").digest(deviceToken.toByteArray(Charsets.UTF_8))
-        return digest.take(12).joinToString("") { "%02x".format(it) }
+        return digest.take(12).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     fun cachedRatings(deviceToken: String): Map<String, Int> =
