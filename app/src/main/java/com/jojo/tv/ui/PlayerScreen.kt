@@ -752,7 +752,8 @@ private const val OKRU_QUALITY_NAV_JS = """
     catch (_) { return false; }
   }
 
-  function options() {
+  function options(submenuMode) {
+    var inSubmenu = typeof submenuMode === 'boolean' ? submenuMode : S.inOther;
     var out = [];
     roots().forEach(function (root) {
       if (!root.querySelectorAll) return;
@@ -767,7 +768,7 @@ private const val OKRU_QUALITY_NAV_JS = """
         var isRendition = renditionPattern.test(text);
         var recognized = isPreset || isRendition || (S.inOther && isBack);
         // Once "Other" is opened, ignore the parent presets and navigate the rendition list.
-        if (S.inOther ? (isPreset || (!isRendition && !isBack)) : (!isPreset || isBack)) continue;
+        if (inSubmenu ? (isPreset || (!isRendition && !isBack)) : (!isPreset || isBack)) continue;
         if (!recognized || !visible(el) || !interactive(el) || text.length > 54) continue;
         var rect = el.getBoundingClientRect();
         if (rect.height > 88 || rect.width > (w.innerWidth || 99999) * 0.9) continue;
@@ -786,7 +787,7 @@ private const val OKRU_QUALITY_NAV_JS = """
     out = out.filter(function (el) {
       return !out.some(function (child) {
         return child !== el && el.contains(child) &&
-          (presetPattern.test(label(child)) || renditionPattern.test(label(child)) || (S.inOther && backPattern.test(label(child))));
+          (presetPattern.test(label(child)) || renditionPattern.test(label(child)) || (inSubmenu && backPattern.test(label(child))));
       });
     });
     out.sort(function (a, b) {
@@ -828,12 +829,16 @@ private const val OKRU_QUALITY_NAV_JS = """
   }
 
   function currentOptions() {
-    var list = options();
-    // If the user closed "Other" and reopened the gear menu, return to the preset level.
+    var list = options(S.inOther);
+    // Other may animate/load asynchronously. Do not leave submenu mode just because
+    // its resolutions have not appeared yet; reset only when the preset menu is visible again.
     if (!list.length && S.inOther) {
-      S.inOther = false;
-      S.active = null;
-      list = options();
+      var presets = options(false);
+      if (presets.length >= 2) {
+        S.inOther = false;
+        S.active = null;
+        list = presets;
+      }
     }
     return list.length >= (S.inOther ? 1 : 2) ? list : [];
   }
