@@ -829,6 +829,12 @@ private const val OKRU_QUALITY_NAV_JS = """
 
   function currentOptions() {
     var list = options();
+    // If the user closed "Other" and reopened the gear menu, return to the preset level.
+    if (!list.length && S.inOther) {
+      S.inOther = false;
+      S.active = null;
+      list = options();
+    }
     return list.length >= 2 ? list : [];
   }
 
