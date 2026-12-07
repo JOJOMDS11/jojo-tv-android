@@ -85,3 +85,18 @@ Promise.resolve($0.play())
 
 Não envie URLs completas de mídia ou tokens; o diagnóstico do app omite query strings dos iframes.
 
+### Diagnóstico de players na Conta
+
+Em **CONTA → TESTAR PLAYERS**, a TV abre uma tela de diagnóstico local com uma amostra para cada engine/provedor atualmente suportado:
+
+- Media3: MP4, arquivo genérico, HLS e DASH.
+- Embeds: YouTube, OK.ru, Bilibili TV, Dailymotion, VK Video, Youku e Archive.org.
+
+Abra cada amostra, confira imagem e áudio e volte para marcar **FUNCIONOU** ou **FALHOU**. O app também mostra estados automáticos de carregamento, página aberta, player pronto, reprodução, erro HTTP ou falha de carregamento. A página aberta, por si só, não confirma que o vídeo começou a tocar: faça a conferência visual e de áudio.
+
+O campo **TESTAR UM LINK DO SEU ACERVO** permite colar uma URL HTTPS dos provedores listados ou um arquivo direto MP4/M3U8/MPD. O link é usado somente na sessão local de teste e não é cadastrado no Acervo nem enviado ao Oracle. A tela não grava posição de teste em Continuar Assistindo.
+
+As amostras são públicas, mas podem sofrer bloqueio regional, remoção, restrição de incorporação ou indisponibilidade temporária. Um teste que falha em uma amostra não significa automaticamente que todos os vídeos daquele provedor falham.
+
+**YouTube:** o parser aceita `youtube.com`, `youtu.be` e as variantes `youtube-nocookie.com` com e sem `www`, além do host móvel. O teste usa o mesmo embed privacy-enhanced usado na normalização do Acervo. A API oficial do YouTube não oferece mais comandos para forçar/consultar a qualidade do stream; ela ajusta automaticamente conforme a conexão e o dispositivo.
+
