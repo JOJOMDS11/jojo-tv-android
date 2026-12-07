@@ -277,7 +277,7 @@ private fun LibraryEvent.availableVideoSources(): List<LibraryVideoSource> = bui
 /** True only when the row can really open an isolated fight, not just the complete show. */
 private fun LegendaryMatch.hasIndividualVideoPlayback(): Boolean =
     videoMatch != null || (
-        individual && startSec > 0 && videoShow?.let { source ->
+        startSec > 0 && videoShow?.let { source ->
             source.playbackType in setOf("mp4", "file", "hls", "dash") ||
                 source.provider.equals("okru", ignoreCase = true)
         } == true
@@ -285,7 +285,7 @@ private fun LegendaryMatch.hasIndividualVideoPlayback(): Boolean =
 
 private fun LegendaryMatch.toFightCardMatch(): FightCardMatch =
     FightCardMatch(
-        title = title.ifBlank { label },
+        title = label.ifBlank { title },
         participants = label,
         sources = listOfNotNull(videoMatch),
         id = id,
@@ -593,6 +593,43 @@ fun JojoTvApp() {
         return base.copy(
             sources = sources,
             fightCard = enrichedBaseCard + extra,
+        )
+    }
+
+    fun eventWithLegendaryCard(event: LibraryEvent): LibraryEvent {
+        val enriched = eventWithPpvCard(event)
+        val linkedRated = legendaryMatches.filter { match ->
+            (match.stars ?: 0.0) >= 4.25 && run {
+                val resolved = legendaryEvents[match.id]
+                val rawEventId = match.eventId.trim()
+                val shortEventId = rawEventId.substringAfter('|', rawEventId)
+                (resolved != null && resolved.id.equals(event.id, true) &&
+                    resolved.company.equals(event.company, true)) ||
+                    rawEventId.equals(event.id, true) ||
+                    shortEventId.equals(event.id, true) ||
+                    "${event.company.lowercase(Locale.ROOT)}|${event.id}".equals(rawEventId, true)
+            }
+        }
+        val ratedCards = linkedRated.map { it.toFightCardMatch() }
+        fun sameFight(a: FightCardMatch, b: FightCardMatch): Boolean =
+            (a.id.isNotBlank() && b.id.isNotBlank() && a.id.equals(b.id, true)) ||
+                normalizeArtworkTitle(a.participants.ifBlank { a.title }) ==
+                    normalizeArtworkTitle(b.participants.ifBlank { b.title })
+        val existing = enriched.fightCard.mapNotNull { card ->
+            val rated = ratedCards.firstOrNull { sameFight(card, it) } ?: return@mapNotNull null
+            card.copy(
+                sources = card.sources.ifEmpty { rated.sources },
+                startSec = card.startSec.takeIf { it > 0 } ?: rated.startSec,
+                stars = rated.stars ?: card.stars,
+                cage = rated.cage ?: card.cage,
+                cageVotes = maxOf(card.cageVotes, rated.cageVotes),
+            )
+        }
+        val extra = ratedCards.filter { candidate -> existing.none { sameFight(it, candidate) } }
+        val ratedShowSources = linkedRated.mapNotNull { it.videoShow }.distinctBy { it.url }
+        return enriched.copy(
+            sources = (enriched.availableVideoSources() + ratedShowSources).distinctBy { it.url },
+            fightCard = existing + extra,
         )
     }
 
@@ -1483,7 +1520,7 @@ fun JojoTvApp() {
                         legendaryLoadedRefreshKey = -1
                     },
                     onPlay = { match -> playLegendary(match, legendaryEvents[match.id]) },
-                    onOpenEvent = { event -> selectedEvent = eventWithPpvCard(event) },
+                    onOpenEvent = { event -> selectedCardEvent = eventWithLegendaryCard(event) },
                     onPlayShow = { event -> requestEventSources(event) },
                 )
                 Destination.WATCH -> WatchScreen(
@@ -2322,7 +2359,6 @@ private fun LegendaryScreen(
     var selectedCompany by remember { mutableStateOf("TODAS") }
     var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedYear by remember { mutableStateOf(0) }
-    var selectedSource by remember { mutableStateOf("TODAS") }
     var selectedVideoType by remember { mutableStateOf("TODAS") }
     var onlyIndividualMatches by remember { mutableStateOf(false) }
     var searchDraft by remember { mutableStateOf("") }
@@ -2345,9 +2381,10 @@ private fun LegendaryScreen(
     // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
     val playableMatches = remember(matches, eventsByMatch) {
         matches.filter { match ->
-            match.hasIndividualVideoPlayback() ||
-                (!match.individual && (match.videoShow != null ||
-                    eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true))
+            (match.stars ?: 0.0) >= 4.25 &&
+                (match.hasIndividualVideoPlayback() ||
+                    (!match.individual && (match.videoShow != null ||
+                        eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true)))
         }
     }
     val companyOptions = remember(playableMatches) {
@@ -2359,8 +2396,8 @@ private fun LegendaryScreen(
     val yearOptions = remember(playableMatches) {
         playableMatches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
     }
-    val ratedMatches = remember(playableMatches, selectedCompany, selectedYear, selectedSource) {
-        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, selectedSource)
+    val ratedMatches = remember(playableMatches, selectedCompany, selectedYear) {
+        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, "WON")
     }
     val searchTokens = remember(appliedSearch) {
         normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
@@ -2414,20 +2451,22 @@ private fun LegendaryScreen(
             .values.map { group ->
                 val event = group.first().first
                 val linked = group.map { it.second }.distinctBy { it.id }
-                val highlight = linked.maxByOrNull { match ->
-                    maxOf(match.stars ?: 0.0, (match.cage ?: 0.0) / 2.0)
-                }
+                val highlight = linked.maxByOrNull { it.stars ?: 0.0 }
                 Triple(event, linked, highlight)
             }
             .shuffled()
     }
-    val pageCount = maxOf(1, (filteredMatches.size + 5) / 6)
+    val pageItemCount = if (onlyIndividualMatches) filteredMatches.size else showRows.size
+    val pageCount = maxOf(1, (pageItemCount + 4) / 5)
     val safePage = pageIndex.coerceIn(0, pageCount - 1)
     val visibleMatches = remember(filteredMatches, safePage) {
-        filteredMatches.drop(safePage * 6).take(6)
+        filteredMatches.drop(safePage * 5).take(5)
+    }
+    val visibleShowRows = remember(showRows, safePage) {
+        showRows.drop(safePage * 5).take(5)
     }
 
-    LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedSource, selectedVideoType, onlyIndividualMatches, appliedSearch, shuffleKey) {
+    LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedVideoType, onlyIndividualMatches, appliedSearch, shuffleKey) {
         pageIndex = 0
     }
     // Pesquisa ao vivo: aplica sozinha logo depois de parar de digitar.
@@ -2451,7 +2490,7 @@ private fun LegendaryScreen(
                 .take(6).map { it.second }
         }
     }
-    val anyFilter = selectedCompany != "TODAS" || selectedBrand != "TODAS" || selectedSource != "TODAS" || selectedVideoType != "TODAS" || selectedYear != 0 || onlyIndividualMatches
+    val anyFilter = selectedCompany != "TODAS" || selectedBrand != "TODAS" || selectedVideoType != "TODAS" || selectedYear != 0 || onlyIndividualMatches
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -2463,19 +2502,17 @@ private fun LegendaryScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("★ LUTAS LENDÁRIAS", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "As melhores lutas da história · WON ≥ 4,25★ ou CAGEMATCH ≥ 8,0 · só com vídeo",
+                        "Lutas com nota WON de 4,25★ ou mais · agrupadas por show",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
-                FocusAction(if (loading) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = onRefresh)
-                FocusAction("OUTRA SELEÇÃO", primary = true, compact = true, onClick = {
+                FocusAction("ATUALIZAR · OUTRAS 5", primary = true, compact = true, onClick = {
                     shuffleKey += 1
                     pageIndex = 0
                 })
                 when (picker) {
                     "company" -> FilterPickerDialog("COMPANHIA", companyOptions, selectedCompany, { selectedCompany = it; picker = "" }, { picker = "" })
                     "brand" -> FilterPickerDialog("BRAND / PPV", brandOptions, selectedBrand, { selectedBrand = it; picker = "" }, { picker = "" })
-                    "source" -> FilterPickerDialog("FONTE DA NOTA", listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), selectedSource, { selectedSource = it; picker = "" }, { picker = "" })
                     "video" -> FilterPickerDialog(
                         "TIPO DE VÍDEO",
                         listOf("TODAS", "LUTAS INDIVIDUAIS", "SHOW COMPLETO"),
@@ -2538,7 +2575,6 @@ private fun LegendaryScreen(
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         FocusAction("COMPANHIA · $selectedCompany", selected = selectedCompany != "TODAS", compact = true) { picker = "company" }
                         FocusAction("BRAND · $selectedBrand", selected = selectedBrand != "TODAS", compact = true) { picker = "brand" }
-                        FocusAction("NOTA · $selectedSource", selected = selectedSource != "TODAS", compact = true) { picker = "source" }
                         FocusAction("VÍDEO · $selectedVideoType", selected = selectedVideoType != "TODAS", compact = true) { picker = "video" }
                         FocusAction(
                             "SÓ LUTAS INDIVIDUAIS · ${if (onlyIndividualMatches) "SIM" else "NÃO"}",
@@ -2553,7 +2589,7 @@ private fun LegendaryScreen(
                         FocusAction("ANO · ${if (selectedYear == 0) "TODOS" else selectedYear.toString()}", selected = selectedYear != 0, compact = true) { picker = "year" }
                         if (anyFilter) {
                             FocusAction("LIMPAR FILTROS", compact = true) {
-                                selectedCompany = "TODAS"; selectedBrand = "TODAS"; selectedSource = "TODAS"; selectedVideoType = "TODAS"; selectedYear = 0; onlyIndividualMatches = false
+                                selectedCompany = "TODAS"; selectedBrand = "TODAS"; selectedVideoType = "TODAS"; selectedYear = 0; onlyIndividualMatches = false
                             }
                         }
                     }
@@ -2562,20 +2598,44 @@ private fun LegendaryScreen(
             if (error.isNotBlank()) item { StatusLine(error) }
             item {
                 androidx.tv.material3.Text(
-                    "${filteredMatches.size} lutas com vídeo · página ${safePage + 1}/$pageCount",
+                    if (onlyIndividualMatches) {
+                        "${filteredMatches.size} lutas individuais qualificadas · página ${safePage + 1}/$pageCount"
+                    } else {
+                        "${showRows.size} shows com pelo menos uma luta WON ≥ 4,25★ · página ${safePage + 1}/$pageCount"
+                    },
                     color = Muted, fontSize = 12.sp,
                 )
             }
-            if (showRows.isNotEmpty()) {
+            if (loading && matches.isEmpty()) {
+                item { EmptyRail(progress.ifBlank { "Carregando lutas WON ≥ 4,25★ e seus shows…" }) }
+            } else if (filteredMatches.isEmpty()) {
+                item {
+                    EmptyRail("Nenhuma luta com nota WON de 4,25 estrelas ou mais foi encontrada para essa pesquisa.")
+                }
+            } else if (onlyIndividualMatches) {
+                item {
+                    androidx.tv.material3.Text("LUTAS INDIVIDUAIS · WON ≥ 4,25★", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
+                    LegendaryFightRow(
+                        match = match,
+                        event = eventsByMatch[match.id],
+                        onPlay = { onPlay(match) },
+                        onOpenEvent = { event -> onOpenEvent(event) },
+                    )
+                }
+            } else if (showRows.isEmpty()) {
+                item { EmptyRail("As lutas qualificadas não têm um show vinculado no catálogo. Tente pesquisar outro lutador.") }
+            } else {
                 item {
                     androidx.tv.material3.Text(
-                        "SHOWS VINCULADOS · abra um show para ver o card e escolher show completo ou luta",
+                        "SHOWS COM LUTAS LENDÁRIAS · WON ≥ 4,25★",
                         color = Gold,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                items(showRows, key = { "legendary-show-${it.first.company}-${it.first.id}" }) { (event, linkedFights, highlight) ->
+                items(visibleShowRows, key = { "legendary-show-${it.first.company}-${it.first.id}" }) { (event, linkedFights, highlight) ->
                     LegendaryShowRow(
                         event = event,
                         linkedFightCount = linkedFights.size,
@@ -2585,47 +2645,19 @@ private fun LegendaryScreen(
                     )
                 }
             }
-            if (filteredMatches.isNotEmpty()) {
-                item {
-                    androidx.tv.material3.Text(
-                        if (onlyIndividualMatches) "LUTAS INDIVIDUAIS" else "LUTAS LENDÁRIAS",
-                        color = Cyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-            if (loading && matches.isEmpty()) {
-                item { EmptyRail(progress.ifBlank { "Carregando a curadoria de lutas lendárias…" }) }
-            } else if (filteredMatches.isEmpty()) {
-                item {
-                    EmptyRail(
-                        when {
-                            playableMatches.isEmpty() && loading -> progress.ifBlank { "Localizando fontes de vídeo nos catálogos…" }
-                            playableMatches.isEmpty() -> "Nenhuma luta ou show com vídeo vinculado foi encontrado. Atualize o acervo e confira as fontes cadastradas."
-                            else -> "Nenhuma luta com vídeo corresponde aos filtros e à pesquisa."
-                        }
-                    )
-                }
-            } else {
-                items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
-                    LegendaryFightRow(
-                        match = match,
-                        event = eventsByMatch[match.id],
-                        onPlay = { onPlay(match) },
-                        onOpenEvent = { event -> onOpenEvent(event) },
-                    )
-                }
-            }
-            if (filteredMatches.size > 6) {
+            if (pageItemCount > 5) {
                 item {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FocusAction("ANTERIORES 6", compact = true, onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) })
-                        FocusAction("PRÓXIMAS 6", primary = true, compact = true, onClick = { pageIndex = (safePage + 1).coerceAtMost(pageCount - 1) })
+                        FocusAction("ANTERIORES 5", compact = true, onClick = {
+                            pageIndex = (safePage - 1).coerceAtLeast(0)
+                        })
+                        FocusAction("PRÓXIMAS 5", primary = true, compact = true, onClick = {
+                            pageIndex = (safePage + 1).coerceAtMost(pageCount - 1)
+                        })
                     }
                 }
             }

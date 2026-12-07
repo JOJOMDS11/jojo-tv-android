@@ -36,6 +36,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val removedById: Map<String, Set<String>>,
         val removedByIdentity: Map<String, Set<String>>,
         val extras: List<LibraryEvent>,
+        val addedAtById: Map<String, Long>,
     )
 
     private suspend fun loadSourceCatalogue(): SourceCatalogue {
@@ -50,9 +51,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val removedByIdentity = mutableMapOf<String, Set<String>>()
         val identityById = mutableMapOf<String, String>()
         val extras = mutableListOf<LibraryEvent>()
+        val addedAtById = mutableMapOf<String, Long>()
         var complete = true
         try {
-            val events = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_refresh=${System.currentTimeMillis()}").optJSONArray("events")
+            val events = api.get(
+                "${NetworkApi.LIBRARY_BASE}/updates.json?tv_refresh=${System.currentTimeMillis()}",
+                timeoutSeconds = 45L,
+            ).optJSONArray("events")
             if (events != null) for (index in 0 until events.length()) {
                 val row = events.optJSONObject(index) ?: continue
                 val id = row.optString("id").trim()
@@ -61,6 +66,9 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 val title = row.optString("title").ifBlank { row.optString("show") }.trim()
                 if (id.isBlank() || company.isBlank() || title.isBlank() || !date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) continue
                 if (row.optBoolean("provisional", false)) continue
+                val addedAt = parsePpvTimestamp(firstNonBlank(row, "approvedAt", "addedAt", "updatedAt"))
+                    ?: row.optLong("discoveredAt", 0L)
+                if (addedAt > 0L) addedAtById[id] = addedAt
                 val sources = parseVideoSources(row.optJSONArray("sources"))
                 if (sources.isNotEmpty()) {
                     byId[id] = (byId[id].orEmpty() + sources).distinctBy { it.url }
@@ -162,7 +170,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
         val result = SourceCatalogue(
             byId, byIdentity, approvedById, approvedByIdentity,
-            manualAddedById, manualAddedByIdentity, removedById, removedByIdentity, extras,
+            manualAddedById, manualAddedByIdentity, removedById, removedByIdentity, extras, addedAtById,
         )
         if (complete) sourceCache = result
         return result
@@ -263,24 +271,15 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     /** Prévia rápida da home. A ordem usa a data de aprovação no feed de novidades, não a data histórica do show. */
     suspend fun loadLibrary(): List<LibraryEvent> {
         val refreshKey = System.currentTimeMillis()
-        val root = api.get("${NetworkApi.LIBRARY_BASE}/assets/fast-home.json?tv_refresh=$refreshKey")
+        val root = api.get(
+            "${NetworkApi.LIBRARY_BASE}/assets/fast-home.json?tv_refresh=$refreshKey",
+            timeoutSeconds = 45L,
+        )
         val companies = root.optJSONObject("companies") ?: return emptyList()
-        val addedAtById = mutableMapOf<String, Long>()
-        try {
-            val updateRows = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_refresh=$refreshKey").optJSONArray("events")
-            if (updateRows != null) for (index in 0 until updateRows.length()) {
-                val row = updateRows.optJSONObject(index) ?: continue
-                val id = row.optString("id")
-                if (id.isBlank()) continue
-                val timestamp = parsePpvTimestamp(firstNonBlank(row, "approvedAt", "addedAt", "updatedAt"))
-                    ?: row.optLong("discoveredAt", 0L)
-                if (timestamp > 0L) addedAtById[id] = timestamp
-            }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // O preview continua disponível mesmo se o feed de aprovação estiver temporariamente fora.
-        }
+        // updates.json é baixado uma única vez por loadSourceCatalogue; ele fornece tanto
+        // as fontes quanto o timestamp de aprovação usado pela ordenação das Novidades.
+        val feed = loadSourceCatalogue()
+        val addedAtById = feed.addedAtById
 
         val results = mutableListOf<LibraryEvent>()
         val keys = companies.keys()
@@ -294,7 +293,6 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 }
             }
         }
-        val feed = loadSourceCatalogue()
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
         val enriched = results.map { event ->
@@ -720,7 +718,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val communityRows = parseLegendaryRows(root.optJSONArray("community_notes"))
         val withCuratedSnapshot = mergeLegendaryRatings(criticRows, curatedLegendaryRows())
         return mergeLegendaryRatings(withCuratedSnapshot, communityRows)
-            .filter { (it.stars ?: 0.0) >= 4.5 || (it.cage ?: 0.0) >= 8.0 }
+            .filter { (it.stars ?: 0.0) >= 4.25 || (it.cage ?: 0.0) >= 8.0 }
     }
 
     /**
