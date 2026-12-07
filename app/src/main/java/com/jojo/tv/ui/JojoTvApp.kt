@@ -1598,7 +1598,6 @@ fun JojoTvApp() {
                     if (target == Destination.STORE) markStoreSeen()
                     destination = target
                 },
-                onSurprise = { surprise(libraryEvents.toList()) },
                 onConnect = {
                     if (!deviceToken.isNullOrBlank()) destination = Destination.ACCOUNT
                     else { destination = Destination.PAIR; if (pairing == null) startPairing() }
@@ -1626,7 +1625,6 @@ fun JojoTvApp() {
                     onOpenEvent = { selectedEvent = it },
                     onPlay = { requestEventSources(it) },
                     onOpenProduct = { selectedProduct = productWithCover(it) },
-                    onSurprise = { surprise(libraryEvents.toList()) },
                     onShowNews = { destination = Destination.NEWS },
                     onShowLibrary = { destination = Destination.LIBRARY },
                     onShowStore = ::openStore,
@@ -1649,7 +1647,6 @@ fun JojoTvApp() {
                     onOpen = { selectedEvent = it },
                     onOpenSchedule = { selectedScheduleEvent = it },
                     onPlayFight = ::requestFightSources,
-                    onSurprise = { surprise(libraryEvents.toList()) },
                     legendaryMatches = legendaryMatches,
                     legendaryEvents = legendaryEvents,
                     individualMatchesError = individualMatchesError,
@@ -2088,7 +2085,6 @@ private fun TopBar(
     liveNowCount: Int,
     newStoreCount: Int,
     onNavigate: (Destination) -> Unit,
-    onSurprise: () -> Unit,
     onConnect: () -> Unit,
 ) {
     Row(
@@ -2123,26 +2119,23 @@ private fun TopBar(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
                 Destination.EXPLORE to "★ LENDÁRIAS",
-                Destination.STORE to "LOJA",
                 Destination.WATCH to "REPRISES",
             ).forEach { (item, label) ->
                 if (item == Destination.EXPLORE) {
                     // Aba de destaque: sempre com cor própria para chamar atenção.
                     FocusAction(label, selected = destination == item, compact = true, accent = true) { onNavigate(item) }
-                } else if (item == Destination.STORE) {
-                    FocusAction(
-                        label,
-                        selected = destination == item,
-                        compact = true,
-                        accent = newStoreCount > 0,
-                        badgeText = newStoreCount.takeIf { it > 0 }?.let { "($it)" },
-                    ) { onNavigate(item) }
                 } else {
                     FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
                 }
             }
         }
-        FocusAction("SURPREENDA-ME", compact = true, primary = true, onClick = onSurprise)
+        FocusAction(
+            "LOJA",
+            selected = destination == Destination.STORE,
+            compact = true,
+            accent = newStoreCount > 0,
+            badgeText = newStoreCount.takeIf { it > 0 }?.let { "($it)" },
+        ) { onNavigate(Destination.STORE) }
         FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination in setOf(Destination.PAIR, Destination.ACCOUNT, Destination.PREFERENCES, Destination.PLAYER_TESTS), compact = true, accent = true, onClick = onConnect)
     }
 }
@@ -2160,7 +2153,6 @@ private fun HomeScreen(
     onOpenEvent: (LibraryEvent) -> Unit,
     onPlay: (LibraryEvent) -> Unit,
     onOpenProduct: (PpvProduct) -> Unit,
-    onSurprise: () -> Unit,
     onShowNews: () -> Unit,
     onShowLibrary: () -> Unit,
     onShowStore: () -> Unit,
@@ -2171,7 +2163,7 @@ private fun HomeScreen(
     val latestPpv = playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
     val latestNews = playableWithArtwork.sortedByDescending { it.addedAtMillis }.take(15)
     LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
-        item { HeroBanner(featured, onPlay, onOpenEvent, onSurprise) }
+        item { HeroBanner(featured, onPlay, onOpenEvent) }
         if (error.isNotBlank()) item { StatusLine(error) }
         if (continueWatchingEvent != null && continueWatchingPosition > 0L) {
             item {
@@ -2229,7 +2221,6 @@ private fun HeroBanner(
     event: LibraryEvent?,
     onPlay: (LibraryEvent) -> Unit,
     onDetails: (LibraryEvent) -> Unit,
-    onSurprise: () -> Unit,
 ) {
     Box(Modifier.fillMaxWidth().height(290.dp).clip(RoundedCornerShape(24.dp)).background(Panel)) {
         if (event != null) {
@@ -2268,7 +2259,6 @@ private fun HeroBanner(
                     FocusAction("ASSISTIR AGORA", primary = true) { onPlay(event) }
                     FocusAction("VER DETALHES") { onDetails(event) }
                 }
-                FocusAction("SURPREENDA-ME", onClick = onSurprise)
             }
         }
     }
@@ -2299,7 +2289,6 @@ private fun NewsScreen(
     onOpen: (LibraryEvent) -> Unit,
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
     onPlayFight: (LibraryEvent, FightCardMatch) -> Unit,
-    onSurprise: () -> Unit,
     legendaryMatches: List<LegendaryMatch>,
     legendaryEvents: Map<String, LibraryEvent>,
     individualMatchesError: String,
@@ -2367,7 +2356,6 @@ private fun NewsScreen(
                 FocusAction("SHOWS COMPLETOS", selected = contentType == 0, compact = true) { contentType = 0 }
                 FocusAction("LUTAS INDIVIDUAIS", selected = contentType == 1, compact = true) { contentType = 1 }
                 FocusAction(if (refreshing) "ATUALIZANDO…" else "ATUALIZAR ACERVO", compact = true, onClick = onRefresh)
-                FocusAction("SURPREENDA-ME", primary = true, onClick = onSurprise)
             }
         }
         if (refreshMessage.isNotBlank()) StatusLine(refreshMessage)
