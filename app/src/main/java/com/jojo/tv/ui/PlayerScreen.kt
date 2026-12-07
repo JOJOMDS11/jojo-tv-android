@@ -778,7 +778,7 @@ private const val OKRU_QUALITY_NAV_JS = """
   }
 
   function reveal(el) {
-    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); }
+    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' }); }
     catch (_) { try { el.scrollIntoView(false); } catch (__) {} }
     var parent = el.parentElement;
     while (parent && parent !== el.ownerDocument.documentElement) {
@@ -840,9 +840,10 @@ private fun okRuQualityNavScript(command: String): String =
 private fun bilibiliNavScript(command: String): String =
     BILIBILI_NAV_JS.replace("__CMD__", "'" + command + "'")
 
-/** Estado mostrado na barra de controle própria (posição/duração em segundos). */
+/** Fator visual do ponteiro compacto do OK.ru; não altera a coordenada usada para clicar. */
 private const val OKRU_CURSOR_SCALE = 0.42f
 
+/** Estado mostrado na barra de controle própria (posição/duração em segundos). */
 private data class TransportInfo(val position: Int, val duration: Int, val paused: Boolean, val label: String)
 
 private fun formatClock(totalSeconds: Int): String {
