@@ -948,6 +948,8 @@ fun PlayerScreen(
     onSessionExpired: () -> Unit,
     onProgress: (positionMillis: Long, durationMillis: Long) -> Unit = { _, _ -> },
     onDiagnosticStatus: (String) -> Unit = {},
+    jojoPlayerEnabled: Boolean = false,
+    onFinished: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -987,6 +989,11 @@ fun PlayerScreen(
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
+    val finishCallbackNow = rememberUpdatedState(onFinished)
+    val jojoPlayerEnabledNow = rememberUpdatedState(jojoPlayerEnabled)
+    var finishNotified by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
+    var nativePosition by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
+    var nativeIsPlaying by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
@@ -1553,12 +1560,18 @@ fun PlayerScreen(
                                 }
                                 Player.STATE_ENDED -> {
                                     nativeBuffering = false
-                                    nativeError = "A transmissão terminou."
+                                    if (jojoPlayerEnabledNow.value && !finishNotified) {
+                                        finishNotified = true
+                                        finishCallbackNow.value()
+                                    } else {
+                                        nativeError = "A transmissão terminou."
+                                    }
                                 }
                             }
                         }
 
                         override fun onIsPlayingChanged(isPlaying: Boolean) {
+                            nativeIsPlaying = isPlaying
                             if (isPlaying) diagnosticStatusNow.value("PLAYING")
                         }
 
@@ -1583,6 +1596,12 @@ fun PlayerScreen(
                     player.playWhenReady = true
                     player.play()
                 }
+                LaunchedEffect(player, grant.url) {
+                    while (true) {
+                        nativePosition = player.currentPosition.coerceAtLeast(0L)
+                        delay(500L)
+                    }
+                }
                 LaunchedEffect(player, grant.eventId) {
                     while (true) {
                         delay(10_000L)
@@ -1595,7 +1614,7 @@ fun PlayerScreen(
                     factory = { viewContext ->
                         PlayerView(viewContext).apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                            useController = true
+                            useController = !jojoPlayerEnabled
                             isFocusable = true
                             isFocusableInTouchMode = true
                             post { requestFocus() }
@@ -1607,6 +1626,41 @@ fun PlayerScreen(
                     },
                     update = { it.player = player },
                 )
+                if (jojoPlayerEnabled) {
+                    Row(
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(18.dp)
+                            .background(Color(0xE6080812), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.tv.material3.Button(onClick = {
+                            player.seekTo((player.currentPosition - 15_000L).coerceAtLeast(0L))
+                        }) {
+                            androidx.tv.material3.Text("−15s")
+                        }
+                        androidx.tv.material3.Button(onClick = {
+                            if (player.isPlaying) player.pause() else player.play()
+                        }) {
+                            androidx.tv.material3.Text(if (nativeIsPlaying) "PAUSAR" else "CONTINUAR")
+                        }
+                        androidx.tv.material3.Button(onClick = {
+                            val duration = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                            player.seekTo((player.currentPosition + 15_000L).coerceAtMost(duration))
+                        }) {
+                            androidx.tv.material3.Text("+15s")
+                        }
+                        androidx.tv.material3.Button(onClick = {
+                            if (!finishNotified) {
+                                finishNotified = true
+                                onFinished()
+                            }
+                        }) {
+                            androidx.tv.material3.Text("FINALIZAR E AVALIAR")
+                        }
+                    }
+                }
                 if (nativeBuffering && nativeError.isBlank()) {
                     AndroidView(
                         modifier = Modifier.align(Alignment.Center).size(42.dp),
@@ -1833,10 +1887,18 @@ fun PlayerScreen(
         }
         if (overlaysVisible) {
             androidx.tv.material3.Text(
-                "JOJO WATCH · ${grant.title}",
+                (if (jojoPlayerEnabled) "PLAYER JOJO EXPERIMENTAL · " else "JOJO WATCH · ") + grant.title,
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
+        }
+        if (jojoPlayerEnabled && grant.type == "iframe") {
+            androidx.tv.material3.Button(
+                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
+                onClick = onFinished,
+            ) {
+                androidx.tv.material3.Text("ENCERRAR E AVALIAR")
+            }
         }
         if (transportBarVisible) {
             transportInfo?.let { info ->
