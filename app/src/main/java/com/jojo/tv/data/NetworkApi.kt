@@ -63,10 +63,13 @@ class NetworkApi {
     }
 
     private fun execute(request: Request, timeoutSeconds: Long? = null): JSONObject {
-        val call = client.newCall(request)
-        if (timeoutSeconds != null && timeoutSeconds > 0L) {
-            call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
-        }
+        val requestClient = if (timeoutSeconds != null && timeoutSeconds > 0L) {
+            client.newBuilder()
+                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .build()
+        } else client
+        val call = requestClient.newCall(request)
         call.execute().use { response ->
             val raw = response.body?.string().orEmpty()
             val data = try {
