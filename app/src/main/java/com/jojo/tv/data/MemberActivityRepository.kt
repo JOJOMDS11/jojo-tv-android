@@ -88,10 +88,20 @@ class MemberActivityRepository(
         val migrationKey = "legacy_imported_$namespace"
         if (!prefs.getBoolean(migrationKey, false)) {
             synchronized(lock) {
+                val localRatings = readRatings(namespace)
+                val localWatched = readWatched(namespace)
+                val queuedKeys = buildSet {
+                    val pending = readQueue(namespace)
+                    for (index in 0 until pending.length()) {
+                        pending.optJSONObject(index)?.optString("queue_key")
+                            ?.takeIf(String::isNotBlank)?.let(::add)
+                    }
+                }
                 legacyRatings.forEach { (key, score) ->
                     val parts = key.split(':', limit = 2)
                     if (parts.size == 2 && parts[0] in setOf("show", "match") &&
-                        parts[1].isNotBlank() && score in 1..5 && key !in beforeMigration.ratings
+                        parts[1].isNotBlank() && score in 1..5 && key !in beforeMigration.ratings &&
+                        key !in localRatings && "rating:$key" !in queuedKeys
                     ) {
                         val ratings = readRatings(namespace).toMutableMap()
                         ratings[key] = score
@@ -103,7 +113,9 @@ class MemberActivityRepository(
                     }
                 }
                 legacyWatchedShowIds.forEach { id ->
-                    if (id.isNotBlank() && id !in beforeMigration.watchedShowIds) {
+                    if (id.isNotBlank() && id !in beforeMigration.watchedShowIds &&
+                        id !in localWatched && "watched:$id" !in queuedKeys
+                    ) {
                         val ids = readWatched(namespace).toMutableSet()
                         ids += id
                         writeWatched(namespace, ids)
