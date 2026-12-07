@@ -832,7 +832,9 @@ fun JojoTvApp() {
         val known = listOfNotNull(continueWatchingEvent) + libraryEvents + companyEvents + fullCatalog + scheduleLookupEvents
         postPlaybackEvent = known.firstOrNull { it.id.equals(active.eventId, ignoreCase = true) }
             ?: continueWatchingEvent?.takeIf {
-                active.eventId.isNotBlank() && it.id.equals(active.eventId, ignoreCase = true)
+                active.company.isNotBlank() && active.eventDate.isNotBlank() &&
+                    it.company.equals(active.company, ignoreCase = true) &&
+                    it.date.take(10) == active.eventDate.take(10)
             }
         postPlaybackMessage = ""
         closeCurrentPlayback()

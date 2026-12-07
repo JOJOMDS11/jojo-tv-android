@@ -993,6 +993,7 @@ fun PlayerScreen(
     val jojoPlayerEnabledNow = rememberUpdatedState(jojoPlayerEnabled)
     var finishNotified by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     var nativePosition by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
+    var nativeDuration by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
     var nativeIsPlaying by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
@@ -1599,6 +1600,7 @@ fun PlayerScreen(
                 LaunchedEffect(player, grant.url) {
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
+                        nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         delay(500L)
                     }
                 }
@@ -1635,6 +1637,15 @@ fun PlayerScreen(
                         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val elapsedSeconds = nativePosition / 1000L
+                        val totalSeconds = nativeDuration / 1000L
+                        androidx.tv.material3.Text(
+                            (elapsedSeconds / 60L).toString().padStart(2, '0') + ":" +
+                                (elapsedSeconds % 60L).toString().padStart(2, '0') +
+                                if (totalSeconds > 0L) " / " + (totalSeconds / 60L).toString().padStart(2, '0') +
+                                    ":" + (totalSeconds % 60L).toString().padStart(2, '0') else "",
+                            color = Color.White,
+                        )
                         androidx.tv.material3.Button(onClick = {
                             player.seekTo((player.currentPosition - 15_000L).coerceAtLeast(0L))
                         }) {
