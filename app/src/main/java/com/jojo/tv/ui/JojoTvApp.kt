@@ -510,7 +510,11 @@ fun JojoTvApp() {
             personalRatings = snapshot.ratings
             legendarySeen.replaceWatchedIds(snapshot.watchedShowIds)
             watchedLegendaryIds = snapshot.watchedShowIds
-            activitySyncMessage = "Já vi e avaliações sincronizados com a conta JOJO Library."
+            activitySyncMessage = if (snapshot.pendingCount == 0) {
+                "Já vi e avaliações sincronizados com a conta JOJO Library."
+            } else {
+                "${snapshot.pendingCount} alteração(ões) salva(s) nesta TV aguardando envio à conta JOJO Library."
+            }
         }
     }
 
