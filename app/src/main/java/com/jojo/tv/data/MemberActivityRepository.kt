@@ -152,7 +152,7 @@ class MemberActivityRepository(
     private suspend fun flushPending(deviceToken: String, namespace: String) {
         val url = "${NetworkApi.PPV_API}/api/tv/me/activity"
         val initial = synchronized(lock) { readQueue(namespace) }
-        val operations = (0 until initial.length()).mapNotNull { initial.optJSONObject(it)?.let(::JSONObject) }
+        val operations = (0 until initial.length()).mapNotNull { initial.optJSONObject(it)?.let { item -> JSONObject(item.toString()) } }
         for (operation in operations) {
             try {
                 when (operation.optString("operation")) {
