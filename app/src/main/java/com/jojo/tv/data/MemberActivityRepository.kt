@@ -11,6 +11,7 @@ import java.security.MessageDigest
 data class MemberActivitySnapshot(
     val ratings: Map<String, Int>,
     val watchedShowIds: Set<String>,
+    val pendingCount: Int = 0,
 )
 
 /**
@@ -154,7 +155,7 @@ class MemberActivityRepository(
                     }
                 }
             }
-            MemberActivitySnapshot(ratings, watched).also {
+            MemberActivitySnapshot(ratings, watched, queue.length()).also {
                 writeRatings(namespace, it.ratings)
                 writeWatched(namespace, it.watchedShowIds)
             }
