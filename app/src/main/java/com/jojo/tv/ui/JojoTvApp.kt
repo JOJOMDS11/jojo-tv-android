@@ -142,6 +142,7 @@ private data class PendingSourceSelection(
     val title: String,
     val subtitle: String,
     val sources: List<LibraryVideoSource>,
+    val startMillis: Long = 0L,
 )
 
 private data class PendingPlayerHelp(
@@ -370,6 +371,12 @@ fun JojoTvApp() {
             busyMessage = "Esta luta não tem uma fonte própria nem um vídeo do show vinculado."
             return
         }
+        val startMillis = if (solo) 0L else match.startSec.coerceAtLeast(0) * 1000L
+        val playbackTitle = when {
+            solo -> match.title
+            match.startSec > 0 -> "${match.title} · trecho do show"
+            else -> "${match.title} · show completo"
+        }
         selectedEvent = null
         selectedCardEvent = null
         selectedCardProduct = null
@@ -378,9 +385,10 @@ fun JojoTvApp() {
         selectedScheduleEvent = null
         selectedSourceSelection = PendingSourceSelection(
             event = event,
-            title = if (solo) match.title else "${match.title} · show completo",
+            title = playbackTitle,
             subtitle = "${event.company} · ${event.title} · ${event.date}",
             sources = sources,
+            startMillis = startMillis,
         )
     }
 
@@ -416,7 +424,13 @@ fun JojoTvApp() {
     // Lutas individuais vinculadas ao evento (eventId) também aparecem dentro dos detalhes dele.
     fun eventWithPpvCard(event: LibraryEvent): LibraryEvent {
         val base = basePpvCard(event)
-        val linked = individualMatches.filter { it.eventId.isNotBlank() && it.eventId.equals(event.id, true) }
+        val linked = individualMatches.filter { match ->
+            val rawEventId = match.eventId.trim()
+            val shortEventId = rawEventId.substringAfter('|', rawEventId)
+            rawEventId.equals(event.id, true) ||
+                shortEventId.equals(event.id, true) ||
+                "${event.company.lowercase(Locale.ROOT)}|${event.id}".equals(rawEventId, true)
+        }
         if (linked.isEmpty()) return base
         val known = base.fightCard.map { it.id.ifBlank { it.title } }.toSet()
         val extra = linked.sortedBy { it.matchOrder }.map { it.toFightCardMatch() }
@@ -649,7 +663,15 @@ fun JojoTvApp() {
                 startMillis = match.startSec * 1000L,
             )
             event != null && event.availableVideoSources().isNotEmpty() ->
-                requestFightSources(event, FightCardMatch(title = match.label, participants = match.label, id = match.id))
+                requestFightSources(
+                    event,
+                    FightCardMatch(
+                        title = match.label,
+                        participants = match.label,
+                        id = match.id,
+                        startSec = match.startSec,
+                    ),
+                )
             event != null -> selectedEvent = event
             else -> busyMessage = "Esta luta lendária não tem uma fonte de vídeo ou show vinculado no acervo."
         }
@@ -1043,13 +1065,14 @@ fun JojoTvApp() {
 
             val resolved = linkedMapOf<String, LibraryEvent>()
             val failures = mutableListOf<String>()
+            // Resolva o show para TODAS as lutas, inclusive as que já têm vídeo individual.
+            // Assim cada luta pode aparecer dentro do show correspondente.
             val byCompany = rows
-                .filter { it.videoMatch == null && it.videoShow == null }
                 .mapNotNull { match -> legendaryCatalogCompany(match)?.let { it to match } }
                 .groupBy({ it.first }, { it.second })
 
             for ((company, matches) in byCompany) {
-                legendaryProgress = "Localizando shows com vídeo · ${company.uppercase()}…"
+                legendaryProgress = "Localizando shows e cards vinculados · ${company.uppercase()}…"
                 try {
                     val catalogue = repository.loadCompany(company)
                     for (match in matches) {
@@ -1393,7 +1416,9 @@ fun JojoTvApp() {
                 title = pending.title,
                 subtitle = pending.subtitle,
                 sources = pending.sources,
-                onChoose = { source -> playEvent(pending.event, source, pending.title) },
+                onChoose = { source ->
+                    playEvent(pending.event, source, pending.title, startMillis = pending.startMillis)
+                },
                 onDismiss = { selectedSourceSelection = null },
             )
         }
