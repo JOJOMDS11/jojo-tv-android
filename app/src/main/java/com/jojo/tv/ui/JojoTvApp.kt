@@ -144,6 +144,8 @@ private data class PendingSourceSelection(
     val subtitle: String,
     val sources: List<LibraryVideoSource>,
     val startMillis: Long = 0L,
+    val matchId: String = "",
+    val matchTitle: String = "",
 )
 
 private data class PendingPlayerHelp(
@@ -151,6 +153,8 @@ private data class PendingPlayerHelp(
     val source: LibraryVideoSource,
     val title: String,
     val startMillis: Long = 0L,
+    val matchId: String = "",
+    val matchTitle: String = "",
 )
 
 private data class PlayerTestCase(
@@ -545,6 +549,8 @@ fun JojoTvApp() {
             subtitle = "${event.company} · ${event.title} · ${event.date}",
             sources = sources,
             startMillis = startMillis,
+            matchId = match.id,
+            matchTitle = match.title,
         )
     }
 
@@ -826,8 +832,7 @@ fun JojoTvApp() {
         val known = listOfNotNull(continueWatchingEvent) + libraryEvents + companyEvents + fullCatalog + scheduleLookupEvents
         postPlaybackEvent = known.firstOrNull { it.id.equals(active.eventId, ignoreCase = true) }
             ?: continueWatchingEvent?.takeIf {
-                (active.company.isBlank() || it.company.equals(active.company, ignoreCase = true)) &&
-                    (active.eventDate.isBlank() || it.date.take(10) == active.eventDate.take(10))
+                active.eventId.isNotBlank() && it.id.equals(active.eventId, ignoreCase = true)
             }
         postPlaybackMessage = ""
         closeCurrentPlayback()
@@ -853,6 +858,8 @@ fun JojoTvApp() {
                 title = playbackTitle,
                 subtitle = "${event.company} · ${event.date}",
                 sources = sources,
+                matchId = playedMatchId,
+                matchTitle = playedMatchTitle,
             )
             return
         }
@@ -868,6 +875,8 @@ fun JojoTvApp() {
                 source = chosen,
                 title = playbackTitle,
                 startMillis = startMillis,
+                matchId = playedMatchId,
+                matchTitle = playedMatchTitle,
             )
             selectedEvent = null
             selectedSourceSelection = null
@@ -1017,7 +1026,10 @@ fun JojoTvApp() {
 
     fun playRecommendedFightFromEnd() {
         val pool = legendaryMatches
-            .filter { (it.stars ?: 0.0) >= 4.25 && (it.videoMatch != null || it.videoShow != null) }
+            .filter {
+                (it.stars ?: 0.0) >= 4.25 &&
+                    (it.videoMatch != null || (it.videoShow != null && it.startSec > 0))
+            }
             .sortedByDescending { it.stars ?: 0.0 }
             .take(20)
         val next = pool.randomOrNull()
@@ -1168,7 +1180,24 @@ fun JojoTvApp() {
                 try {
                     val eventId = product.eventId.ifBlank { throw IllegalStateException("Este produto não possui um evento vinculado para reprodução.") }
                     val resumeToken = vault.readWatchSession(eventId).orEmpty()
-                    val grant = repository.requestPlayback(eventId, token, resumeToken)
+                    val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+                    continueWatchingEvent = findLinkedPpvEvent(product, knownEvents) ?: LibraryEvent(
+                        id = eventId,
+                        company = product.company,
+                        title = product.title,
+                        date = product.eventDate,
+                        year = product.eventDate.take(4).toIntOrNull() ?: 0,
+                        thumbnail = product.posterUrl,
+                        description = product.description,
+                        durationSeconds = 0.0,
+                        isPpv = true,
+                        brand = "PPV",
+                        fightCard = product.fightCard,
+                    )
+                    val grant = repository.requestPlayback(eventId, token, resumeToken).copy(
+                        company = product.company,
+                        eventDate = product.eventDate,
+                    )
                     try {
                         // Commit before opening the player so an app crash/restart can resume
                         // this exact TV/event session instead of consuming another viewer slot.
@@ -1468,6 +1497,13 @@ fun JojoTvApp() {
 
     BackHandler(enabled = destination == Destination.PLAYER_TESTS && playbackGrant == null) {
         destination = Destination.ACCOUNT
+    }
+
+    BackHandler(enabled = destination == Destination.POST_PLAYBACK) {
+        postPlaybackEvent = null
+        postPlaybackGrant = null
+        postPlaybackMessage = ""
+        destination = Destination.HOME
     }
 
     BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
@@ -1821,6 +1857,8 @@ fun JojoTvApp() {
                         help.title,
                         startMillis = help.startMillis,
                         skipProviderHelp = true,
+                        playedMatchId = help.matchId,
+                        playedMatchTitle = help.matchTitle,
                     )
                 },
                 onDismiss = { pendingPlayerHelp = null },
@@ -1832,7 +1870,14 @@ fun JojoTvApp() {
                 subtitle = pending.subtitle,
                 sources = pending.sources,
                 onChoose = { source ->
-                    playEvent(pending.event, source, pending.title, startMillis = pending.startMillis)
+                    playEvent(
+                        pending.event,
+                        source,
+                        pending.title,
+                        startMillis = pending.startMillis,
+                        playedMatchId = pending.matchId,
+                        playedMatchTitle = pending.matchTitle,
+                    )
                 },
                 onDismiss = { selectedSourceSelection = null },
             )
