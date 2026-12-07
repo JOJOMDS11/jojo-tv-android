@@ -56,4 +56,5 @@ fun Match.toFightCardMatch(): FightCardMatch =
         stipulation = stipulation,
         sources = if (eventSource || startSec > 0) emptyList() else sources,
         id = id,
+        startSec = startSec,
     )
