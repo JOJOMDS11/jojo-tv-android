@@ -162,30 +162,30 @@ private data class PlayerTestCase(
 
 private val PlayerTestCases = listOf(
     PlayerTestCase("native-mp4", "MEDIA3 · MP4", "Vídeo MP4 direto", "Big Buck Bunny · fluxo progressivo",
-        PlaybackGrant("Teste MP4 · Big Buck Bunny", "mp4", "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4", eventId = "player-test-native-mp4")),
+        PlaybackGrant("Teste MP4 · Sintel", "mp4", "https://media.w3.org/2010/05/sintel/trailer.mp4", eventId = "player-test-native-mp4")),
     PlayerTestCase("native-file", "MEDIA3 · FILE", "Arquivo genérico", "Mesmo fluxo de referência pelo caminho genérico do Media3",
-        PlaybackGrant("Teste FILE · Big Buck Bunny", "file", "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4", eventId = "player-test-native-file")),
+        PlaybackGrant("Teste FILE · Big Buck Bunny", "file", "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4", eventId = "player-test-native-file")),
     PlayerTestCase("native-hls", "MEDIA3 · HLS", "Playlist HLS", "Mux test stream · manifesto .m3u8",
         PlaybackGrant("Teste HLS · Mux", "hls", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", eventId = "player-test-native-hls")),
     PlayerTestCase("native-dash", "MEDIA3 · DASH", "Manifesto MPEG-DASH", "Shaka demo · manifesto .mpd",
         PlaybackGrant("Teste DASH · Shaka", "dash", "https://storage.googleapis.com/shaka-demo-assets/angel-one/dash.mpd", eventId = "player-test-native-dash")),
     PlayerTestCase("youtube", "YOUTUBE", "YouTube · player incorporado", "Vídeo de demonstração oficial do Google Developers",
-        PlaybackGrant("Teste YouTube · IFrame", "iframe", "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?playsinline=1",
+        PlaybackGrant("Teste YouTube · IFrame", "iframe", "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?autoplay=1&mute=1&playsinline=1",
             setOf("youtube-nocookie.com", "www.youtube-nocookie.com", "youtube.com", "www.youtube.com", "m.youtube.com"), eventId = "player-test-youtube")),
     PlayerTestCase("okru", "OK.RU", "OK.ru · vídeo incorporado", "Link público de demonstração · controles e qualidade",
         PlaybackGrant("Teste OK.ru", "iframe", "https://ok.ru/videoembed/8744642677376?nochat=1",
             setOf("ok.ru", "www.ok.ru", "m.ok.ru"), eventId = "player-test-okru")),
     PlayerTestCase("bilibili-tv", "BILIBILI TV", "Bilibili TV · player web", "Vídeo público de demonstração da versão TV",
-        PlaybackGrant("Teste Bilibili TV", "iframe", "https://www.bilibili.tv/en/video/4800674297027584",
+        PlaybackGrant("Teste Bilibili TV", "iframe", "https://www.bilibili.tv/en/video/4800674297027584?autoplay=1",
             setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"), eventId = "player-test-bilibili-tv")),
     PlayerTestCase("dailymotion", "DAILYMOTION", "Dailymotion · embed", "Vídeo usado na documentação oficial de embed",
-        PlaybackGrant("Teste Dailymotion", "iframe", "https://www.dailymotion.com/embed/video/x7tgad0",
+        PlaybackGrant("Teste Dailymotion", "iframe", "https://www.dailymotion.com/embed/video/x7tgad0?autoplay=1&mute=1",
             setOf("dailymotion.com", "www.dailymotion.com", "geo.dailymotion.com", "dai.ly"), eventId = "player-test-dailymotion")),
     PlayerTestCase("vk-video", "VK VIDEO", "VK Video · iframe", "Exemplo de embed publicado em documentação universitária",
-        PlaybackGrant("Teste VK Video", "iframe", "https://vkvideo.ru/video_ext.php?oid=-17791956&id=456240206&hash=84933b06c88f922f&hd=3",
+        PlaybackGrant("Teste VK Video", "iframe", "https://vkvideo.ru/video_ext.php?oid=-17791956&id=456240206&hash=84933b06c88f922f&hd=3&autoplay=1&mute=1",
             setOf("vkvideo.ru", "www.vkvideo.ru", "vk.com", "www.vk.com", "vk.ru", "www.vk.ru"), eventId = "player-test-vk")),
     PlayerTestCase("youku", "YOUKU", "Youku · iframe", "Exemplo de URL player.youku.com/embed",
-        PlaybackGrant("Teste Youku", "iframe", "https://player.youku.com/embed/XMzc0Mzg4NTE5Mg==",
+        PlaybackGrant("Teste Youku", "iframe", "https://player.youku.com/embed/XMzc0Mzg4NTE5Mg==?autoplay=1",
             setOf("v.youku.com", "player.youku.com"), eventId = "player-test-youku")),
     PlayerTestCase("archive", "INTERNET ARCHIVE", "Archive.org · player incorporado", "Big Buck Bunny · página embed do acervo",
         PlaybackGrant("Teste Internet Archive", "iframe", "https://archive.org/embed/BigBuckBunny_124",
@@ -206,32 +206,32 @@ private fun customPlayerTestCase(raw: String): PlayerTestCase? {
             host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com") || host == "youtu.be" -> {
             val id = Regex("(?:youtu\\.be/|youtube(?:-nocookie)?\\.com/(?:embed/|shorts/|live/|watch\\?.*v=))([A-Za-z0-9_-]{11})")
                 .find(safe)?.groupValues?.getOrNull(1) ?: return null
-            PlaybackGrant(title, "iframe", "https://www.youtube-nocookie.com/embed/$id?playsinline=1",
+            PlaybackGrant(title, "iframe", "https://www.youtube-nocookie.com/embed/$id?autoplay=1&mute=1&playsinline=1",
                 setOf("youtube-nocookie.com", "www.youtube-nocookie.com", "youtube.com", "www.youtube.com", "m.youtube.com"), eventId = "player-test-custom")
         }
         host == "ok.ru" || host.endsWith(".ok.ru") -> {
             val id = Regex("/video(?:embed)?/(\\d{8,20})").find(path)?.groupValues?.getOrNull(1) ?: return null
-            PlaybackGrant(title, "iframe", "https://ok.ru/videoembed/$id?nochat=1",
+            PlaybackGrant(title, "iframe", "https://ok.ru/videoembed/$id?nochat=1&autoplay=1",
                 setOf("ok.ru", "www.ok.ru", "m.ok.ru"), eventId = "player-test-custom")
         }
         host == "bilibili.tv" || host.endsWith(".bilibili.tv") -> {
             if (!path.contains("/video/")) return null
-            PlaybackGrant(title, "iframe", safe, setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"), eventId = "player-test-custom")
+            PlaybackGrant(title, "iframe", if (safe.contains("?")) "$safe&autoplay=1" else "$safe?autoplay=1", setOf("bilibili.tv", "www.bilibili.tv", "m.bilibili.tv"), eventId = "player-test-custom")
         }
         host == "dailymotion.com" || host.endsWith(".dailymotion.com") || host == "dai.ly" -> {
             val id = Regex("(?:video/|dai\\.ly/)([A-Za-z0-9]{5,40})").find(safe)?.groupValues?.getOrNull(1) ?: return null
-            PlaybackGrant(title, "iframe", "https://www.dailymotion.com/embed/video/$id",
+            PlaybackGrant(title, "iframe", "https://www.dailymotion.com/embed/video/$id?autoplay=1&mute=1",
                 setOf("dailymotion.com", "www.dailymotion.com", "geo.dailymotion.com", "dai.ly"), eventId = "player-test-custom")
         }
         host == "vk.com" || host.endsWith(".vk.com") || host == "vkvideo.ru" || host.endsWith(".vkvideo.ru") ||
             host == "vk.ru" || host.endsWith(".vk.ru") -> {
             if (!lowerPath.contains("video_ext.php")) return null
-            PlaybackGrant(title, "iframe", safe,
+            PlaybackGrant(title, "iframe", if (safe.contains("?")) "$safe&autoplay=1&mute=1" else "$safe?autoplay=1&mute=1",
                 setOf("vkvideo.ru", "www.vkvideo.ru", "vk.com", "www.vk.com", "vk.ru", "www.vk.ru"), eventId = "player-test-custom")
         }
         host == "v.youku.com" || host == "player.youku.com" -> {
             val id = Regex("(?:/embed/|/v_show/id_)([A-Za-z0-9=]+)").find(safe)?.groupValues?.getOrNull(1) ?: return null
-            PlaybackGrant(title, "iframe", "https://player.youku.com/embed/$id",
+            PlaybackGrant(title, "iframe", "https://player.youku.com/embed/$id?autoplay=1",
                 setOf("v.youku.com", "player.youku.com"), eventId = "player-test-custom")
         }
         host == "archive.org" || host.endsWith(".archive.org") -> {
@@ -243,7 +243,7 @@ private fun customPlayerTestCase(raw: String): PlayerTestCase? {
                 lowerPath.startsWith("/embed/") || lowerPath.startsWith("/details/") -> "iframe"
                 else -> return null
             }
-            PlaybackGrant(title, mediaType, safe, setOf("archive.org", "www.archive.org"), eventId = "player-test-custom")
+            PlaybackGrant(title, mediaType, if (mediaType == "iframe") { if (safe.contains("?")) "$safe&autoplay=1" else "$safe?autoplay=1" } else safe, setOf("archive.org", "www.archive.org"), eventId = "player-test-custom")
         }
         lowerPath.endsWith(".m3u8") -> PlaybackGrant(title, "hls", safe, eventId = "player-test-custom")
         lowerPath.endsWith(".mpd") -> PlaybackGrant(title, "dash", safe, eventId = "player-test-custom")
@@ -1435,7 +1435,6 @@ fun JojoTvApp() {
                         legendaryLoadedRefreshKey = -1
                     },
                     onPlay = { match -> playLegendary(match, legendaryEvents[match.id]) },
-                    onOpenEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
@@ -2267,43 +2266,23 @@ private fun LegendaryScreen(
     error: String,
     onRefresh: () -> Unit,
     onPlay: (LegendaryMatch) -> Unit,
-    onOpenEvent: (LibraryEvent) -> Unit,
 ) {
     var selectedCompany by remember { mutableStateOf("TODAS") }
-    var selectedBrand by remember { mutableStateOf("TODAS") }
     var selectedYear by remember { mutableStateOf(0) }
     var selectedSource by remember { mutableStateOf("TODAS") }
-    var selectedVideoType by remember { mutableStateOf("TODAS") }
-    var onlyIndividualMatches by remember { mutableStateOf(false) }
     var searchDraft by remember { mutableStateOf("") }
     var appliedSearch by remember { mutableStateOf("") }
     var pageIndex by remember { mutableStateOf(0) }
     var picker by remember { mutableStateOf("") }
+    var shuffleKey by remember { mutableStateOf(0) }
 
-    fun brandFor(match: LegendaryMatch): String {
-        val event = eventsByMatch[match.id]
-        return if (match.hasIndividualVideoPlayback()) {
-            "LUTA INDIVIDUAL"
-        } else if (event != null) {
-            event.brand.ifBlank { event.show }.ifBlank { if (event.isPpv) "PPV" else "OUTROS" }
-        } else {
-            "PPV"
-        }
-    }
-
-    // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
-    val playableMatches = remember(matches, eventsByMatch) {
-        matches.filter { match ->
-            match.hasIndividualVideoPlayback() ||
-                (!match.individual && (match.videoShow != null ||
-                    eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true))
-        }
+    // Esta aba contém apenas lutas reproduzíveis como lutas: vídeo individual
+    // ou trecho com ponto de início dentro do vídeo do show vinculado.
+    val playableMatches = remember(matches) {
+        matches.filter { it.hasIndividualVideoPlayback() }
     }
     val companyOptions = remember(playableMatches) {
         (listOf("TODAS") + playableMatches.map { it.company.uppercase(Locale.ROOT) }.distinct().sorted()).distinct()
-    }
-    val brandOptions = remember(playableMatches, eventsByMatch) {
-        (listOf("TODAS") + playableMatches.map(::brandFor).distinct().sorted()).distinct()
     }
     val yearOptions = remember(playableMatches) {
         playableMatches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
@@ -2314,47 +2293,16 @@ private fun LegendaryScreen(
     val searchTokens = remember(appliedSearch) {
         normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
     }
-    val filteredMatches = remember(ratedMatches, selectedBrand, selectedVideoType, eventsByMatch, searchTokens, onlyIndividualMatches) {
+    // Uma ordem aleatória é criada ao entrar na tela; o botão permite sortear outra seleção.
+    val filteredMatches = remember(ratedMatches, searchTokens, shuffleKey) {
         ratedMatches.filter { match ->
-            (!onlyIndividualMatches || match.hasIndividualVideoPlayback()) &&
-                (selectedVideoType == "TODAS" ||
-                (selectedVideoType == "LUTAS INDIVIDUAIS" && match.hasIndividualVideoPlayback()) ||
-                (selectedVideoType == "SHOW COMPLETO" && (
-                    match.videoShow != null ||
-                        eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true
-                    ))) &&
-                (selectedBrand == "TODAS" || brandFor(match).equals(selectedBrand, ignoreCase = true)) &&
-                (searchTokens.isEmpty() || run {
-                    val event = eventsByMatch[match.id]
-                    val searchable = normalizeSearch(
-                        listOf(
-                            match.label, match.title, match.company, match.date,
-                            event?.title.orEmpty(), event?.brand.orEmpty(), event?.show.orEmpty(),
-                        ).joinToString(" ")
-                    )
-                    searchTokens.all { token -> searchable.contains(token) }
-                })
-        }.sortedWith(compareByDescending<LegendaryMatch> { it.date }.thenBy { it.label })
-    }
-    val showRows = remember(filteredMatches, eventsByMatch, onlyIndividualMatches) {
-        if (onlyIndividualMatches) emptyList()
-        else filteredMatches.mapNotNull { match ->
-            eventsByMatch[match.id] ?: match.videoShow?.let { source ->
-                LibraryEvent(
-                    id = match.eventId.substringAfter('|', match.eventId).ifBlank { match.id },
-                    company = match.company,
-                    title = match.title,
-                    date = match.date,
-                    year = match.date.take(4).toIntOrNull() ?: 0,
-                    thumbnail = match.photoUrl,
-                    description = match.label,
-                    durationSeconds = 0.0,
-                    sources = listOf(source),
+            searchTokens.isEmpty() || run {
+                val searchable = normalizeSearch(
+                    listOf(match.label, match.title, match.company, match.date).joinToString(" ")
                 )
+                searchTokens.all { token -> searchable.contains(token) }
             }
-        }.groupBy { "${it.company.lowercase(Locale.ROOT)}|${it.id}" }
-            .values.map { group -> group.first() to group.size }
-            .sortedWith(compareByDescending<Pair<LibraryEvent, Int>> { it.first.date }.thenBy { it.first.title })
+        }.shuffled()
     }
     val pageCount = maxOf(1, (filteredMatches.size + 5) / 6)
     val safePage = pageIndex.coerceIn(0, pageCount - 1)
@@ -2362,18 +2310,20 @@ private fun LegendaryScreen(
         filteredMatches.drop(safePage * 6).take(6)
     }
 
-    LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedSource, selectedVideoType, onlyIndividualMatches, appliedSearch) {
+    LaunchedEffect(selectedCompany, selectedYear, selectedSource, appliedSearch) {
         pageIndex = 0
     }
-    // Pesquisa ao vivo: aplica sozinha logo depois de parar de digitar.
     LaunchedEffect(searchDraft) {
         delay(350)
         appliedSearch = searchDraft.trim()
     }
-    // Completar nome: só lutadores que têm luta com vídeo.
     val wrestlerPool = remember(playableMatches) {
         val map = LinkedHashMap<String, String>()
-        playableMatches.forEach { match -> wrestlerNames(match.label).forEach { name -> map.putIfAbsent(normalizeSearch(name), name) } }
+        playableMatches.forEach { match ->
+            wrestlerNames(match.label).forEach { name ->
+                map.putIfAbsent(normalizeSearch(name), name)
+            }
+        }
         map.entries.map { it.key to it.value }
     }
     val nameSuggestions = remember(searchDraft, wrestlerPool) {
@@ -2381,12 +2331,14 @@ private fun LegendaryScreen(
         if (key.length < 2) emptyList()
         else {
             val tokens = key.split(' ').filter(String::isNotBlank)
-            wrestlerPool.filter { (candidate, _) -> candidate != key && tokens.all { candidate.contains(it) } }
-                .sortedBy { (candidate, _) -> if (candidate.startsWith(tokens.first())) 0 else 1 }
-                .take(6).map { it.second }
+            wrestlerPool.filter { (candidate, _) ->
+                candidate != key && tokens.all { candidate.contains(it) }
+            }.sortedBy { (candidate, _) ->
+                if (candidate.startsWith(tokens.first())) 0 else 1
+            }.take(6).map { it.second }
         }
     }
-    val anyFilter = selectedCompany != "TODAS" || selectedBrand != "TODAS" || selectedSource != "TODAS" || selectedVideoType != "TODAS" || selectedYear != 0 || onlyIndividualMatches
+    val anyFilter = selectedCompany != "TODAS" || selectedSource != "TODAS" || selectedYear != 0
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -2394,30 +2346,36 @@ private fun LegendaryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("★ LUTAS LENDÁRIAS", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "As melhores lutas da história · WON ≥ 4,5★ ou CAGEMATCH ≥ 8,0 · só com vídeo",
+                        "Somente lutas com vídeo individual · seleção aleatória ao abrir",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
                 FocusAction(if (loading) "ATUALIZANDO…" else "⟳ ATUALIZAR", compact = true, onClick = onRefresh)
+                FocusAction("OUTRA SELEÇÃO", primary = true, compact = true, onClick = {
+                    shuffleKey += 1
+                    pageIndex = 0
+                })
                 when (picker) {
-                    "company" -> FilterPickerDialog("COMPANHIA", companyOptions, selectedCompany, { selectedCompany = it; picker = "" }, { picker = "" })
-                    "brand" -> FilterPickerDialog("BRAND / PPV", brandOptions, selectedBrand, { selectedBrand = it; picker = "" }, { picker = "" })
-                    "source" -> FilterPickerDialog("FONTE DA NOTA", listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), selectedSource, { selectedSource = it; picker = "" }, { picker = "" })
-                    "video" -> FilterPickerDialog(
-                        "TIPO DE VÍDEO",
-                        listOf("TODAS", "LUTAS INDIVIDUAIS", "SHOW COMPLETO"),
-                        selectedVideoType,
-                        { selectedVideoType = it; picker = "" },
-                        { picker = "" },
-                    )
+                    "company" -> FilterPickerDialog("COMPANHIA", companyOptions, selectedCompany, {
+                        selectedCompany = it
+                        picker = ""
+                    }, { picker = "" })
+                    "source" -> FilterPickerDialog("FONTE DA NOTA", listOf("TODAS", "WON", "CAGEMATCH", "AMBAS"), selectedSource, {
+                        selectedSource = it
+                        picker = ""
+                    }, { picker = "" })
                     "year" -> FilterPickerDialog(
                         "ANO", listOf("TODOS") + yearOptions.map { it.toString() },
                         if (selectedYear == 0) "TODOS" else selectedYear.toString(),
-                        { selectedYear = it.toIntOrNull() ?: 0; picker = "" }, { picker = "" },
+                        { selectedYear = it.toIntOrNull() ?: 0; picker = "" },
+                        { picker = "" },
                     )
                 }
             }
@@ -2436,10 +2394,12 @@ private fun LegendaryScreen(
                     SearchField(
                         value = searchDraft,
                         onValueChange = { searchDraft = it },
-                        placeholder = "Digite o nome do lutador, combate ou evento",
+                        placeholder = "Digite o nome do lutador ou combate",
                         modifier = Modifier.weight(1f),
                     )
-                    FocusAction("PESQUISAR", primary = true, compact = true, onClick = { appliedSearch = searchDraft.trim() })
+                    FocusAction("PESQUISAR", primary = true, compact = true, onClick = {
+                        appliedSearch = searchDraft.trim()
+                    })
                     if (searchDraft.isNotBlank() || appliedSearch.isNotBlank()) {
                         FocusAction("LIMPAR", compact = true, onClick = {
                             searchDraft = ""
@@ -2467,24 +2427,20 @@ private fun LegendaryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     androidx.tv.material3.Text("FILTROS", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        FocusAction("COMPANHIA · $selectedCompany", selected = selectedCompany != "TODAS", compact = true) { picker = "company" }
-                        FocusAction("BRAND · $selectedBrand", selected = selectedBrand != "TODAS", compact = true) { picker = "brand" }
-                        FocusAction("NOTA · $selectedSource", selected = selectedSource != "TODAS", compact = true) { picker = "source" }
-                        FocusAction("VÍDEO · $selectedVideoType", selected = selectedVideoType != "TODAS", compact = true) { picker = "video" }
-                        FocusAction(
-                            "SÓ LUTAS INDIVIDUAIS · ${if (onlyIndividualMatches) "SIM" else "NÃO"}",
-                            selected = onlyIndividualMatches,
-                            compact = true,
-                            onClick = {
-                                val next = !onlyIndividualMatches
-                                onlyIndividualMatches = next
-                                if (next) selectedVideoType = "TODAS"
-                            },
-                        )
-                        FocusAction("ANO · ${if (selectedYear == 0) "TODOS" else selectedYear.toString()}", selected = selectedYear != 0, compact = true) { picker = "year" }
+                        FocusAction("COMPANHIA · $selectedCompany", selected = selectedCompany != "TODAS", compact = true) {
+                            picker = "company"
+                        }
+                        FocusAction("NOTA · $selectedSource", selected = selectedSource != "TODAS", compact = true) {
+                            picker = "source"
+                        }
+                        FocusAction("ANO · ${if (selectedYear == 0) "TODOS" else selectedYear.toString()}", selected = selectedYear != 0, compact = true) {
+                            picker = "year"
+                        }
                         if (anyFilter) {
                             FocusAction("LIMPAR FILTROS", compact = true) {
-                                selectedCompany = "TODAS"; selectedBrand = "TODAS"; selectedSource = "TODAS"; selectedVideoType = "TODAS"; selectedYear = 0; onlyIndividualMatches = false
+                                selectedCompany = "TODAS"
+                                selectedSource = "TODAS"
+                                selectedYear = 0
                             }
                         }
                     }
@@ -2493,35 +2449,13 @@ private fun LegendaryScreen(
             if (error.isNotBlank()) item { StatusLine(error) }
             item {
                 androidx.tv.material3.Text(
-                    "${filteredMatches.size} lutas com vídeo · página ${safePage + 1}/$pageCount",
+                    "${filteredMatches.size} lutas individuais com vídeo · página ${safePage + 1}/$pageCount",
                     color = Muted, fontSize = 12.sp,
                 )
             }
-            if (showRows.isNotEmpty()) {
-                item {
-                    androidx.tv.material3.Text(
-                        "SHOWS VINCULADOS · abra um show para ver o card e escolher show completo ou luta",
-                        color = Gold,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                items(showRows, key = { "legendary-show-${it.first.company}-${it.first.id}" }) { (event, fightCount) ->
-                    LegendaryShowRow(
-                        event = event,
-                        linkedFightCount = fightCount,
-                        onOpen = { onOpenEvent(event) },
-                    )
-                }
-            }
             if (filteredMatches.isNotEmpty()) {
                 item {
-                    androidx.tv.material3.Text(
-                        if (onlyIndividualMatches) "LUTAS INDIVIDUAIS" else "LUTAS LENDÁRIAS",
-                        color = Cyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    androidx.tv.material3.Text("LUTAS LENDÁRIAS · ESCOLHA UMA PARA ASSISTIR", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
             if (loading && matches.isEmpty()) {
@@ -2530,9 +2464,9 @@ private fun LegendaryScreen(
                 item {
                     EmptyRail(
                         when {
-                            playableMatches.isEmpty() && loading -> progress.ifBlank { "Localizando fontes de vídeo nos catálogos…" }
-                            playableMatches.isEmpty() -> "Nenhuma luta com vídeo vinculado foi encontrada. Atualize o acervo e confira as fontes cadastradas."
-                            else -> "Nenhuma luta com vídeo corresponde aos filtros e à pesquisa."
+                            playableMatches.isEmpty() && loading -> progress.ifBlank { "Localizando vídeos individuais das lutas…" }
+                            playableMatches.isEmpty() -> "Nenhuma luta individual com vídeo foi encontrada. Shows completos e PPVs não aparecem nesta aba."
+                            else -> "Nenhuma luta corresponde aos filtros e à pesquisa."
                         }
                     )
                 }
@@ -2542,7 +2476,6 @@ private fun LegendaryScreen(
                         match = match,
                         event = eventsByMatch[match.id],
                         onPlay = { onPlay(match) },
-                        onOpenEvent = { event -> onOpenEvent(event) },
                     )
                 }
             }
@@ -2553,8 +2486,12 @@ private fun LegendaryScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FocusAction("ANTERIORES 6", compact = true, onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) })
-                        FocusAction("PRÓXIMAS 6", primary = true, compact = true, onClick = { pageIndex = (safePage + 1).coerceAtMost(pageCount - 1) })
+                        FocusAction("ANTERIORES 6", compact = true, onClick = {
+                            pageIndex = (safePage - 1).coerceAtLeast(0)
+                        })
+                        FocusAction("PRÓXIMAS 6", primary = true, compact = true, onClick = {
+                            pageIndex = (safePage + 1).coerceAtMost(pageCount - 1)
+                        })
                     }
                 }
             }
@@ -2649,11 +2586,9 @@ private fun LegendaryFightRow(
     match: LegendaryMatch,
     event: LibraryEvent?,
     onPlay: () -> Unit,
-    onOpenEvent: (LibraryEvent) -> Unit,
 ) {
     val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
     val hasIndividualVideo = match.hasIndividualVideoPlayback()
-    val hasShowVideo = match.videoShow != null || event?.availableVideoSources()?.isNotEmpty() == true
     val dateLabel = runCatching {
         val parts = match.date.split('-')
         if (parts.size == 3) "${parts[2]}/${parts[1]}/${parts[0]}" else match.date
@@ -2685,25 +2620,14 @@ private fun LegendaryFightRow(
             }
             androidx.tv.material3.Text(
                 when {
-                    hasIndividualVideo -> "Vídeo individual da luta"
-                    hasShowVideo -> "Reprodução disponível pelo show completo"
-                    else -> "Sem vídeo vinculado"
+                    hasIndividualVideo && match.videoMatch != null -> "Vídeo individual vinculado à luta"
+                    else -> "Trecho individual no show vinculado"
                 },
                 color = if (hasIndividualVideo) Gold else Muted,
                 fontSize = 11.sp,
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (hasIndividualVideo || hasShowVideo) {
-                FocusAction(
-                    if (hasIndividualVideo) "ASSISTIR LUTA" else "VER NO SHOW",
-                    primary = true,
-                    compact = true,
-                    onClick = onPlay,
-                )
-            }
-            if (event != null) FocusAction("VER SHOW", compact = true, onClick = { onOpenEvent(event) })
-        }
+        FocusAction("ASSISTIR LUTA", primary = true, compact = true, onClick = onPlay)
     }
 }
 
