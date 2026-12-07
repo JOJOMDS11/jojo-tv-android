@@ -1082,7 +1082,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     val host = uri?.host?.lowercase().orEmpty()
                     val id = videoId.takeIf { it.matches(Regex("[A-Za-z0-9]{5,40}")) }
                         ?: Regex("(?:video/|dai\\.ly/)([A-Za-z0-9]{5,40})").find(safe)?.groupValues?.getOrNull(1)
-                    url = if (!id.isNullOrBlank()) "https://www.dailymotion.com/video/$id" else safe.takeIf { host in knownHosts.getValue("dailymotion") }.orEmpty()
+                    url = if (!id.isNullOrBlank()) "https://www.dailymotion.com/embed/video/$id" else safe.takeIf { host in knownHosts.getValue("dailymotion") }.orEmpty()
                     allowedHosts = knownHosts.getValue("dailymotion")
                 }
                 "vk" -> {
@@ -1113,11 +1113,18 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     else -> "Fonte"
                 }
             }
+            val autoplayParameters = when (provider) {
+                "youtube" -> linkedMapOf("autoplay" to "1", "mute" to "1", "playsinline" to "1")
+                "dailymotion" -> linkedMapOf("autoplay" to "1", "mute" to "1")
+                "okru", "bilibili", "vk", "youku" -> linkedMapOf("autoplay" to "1")
+                else -> emptyMap()
+            }
+            val finalUrl = appendPlaybackParameters(url, autoplayParameters)
             val source = LibraryVideoSource(
                 id = firstNonBlank(item, "source_id", "id").ifBlank { "$provider-$index" },
                 provider = provider,
                 label = label,
-                url = url,
+                url = finalUrl,
                 playbackType = playbackType,
                 allowedHosts = allowedHosts,
             )
@@ -1157,6 +1164,22 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             }
         }
         return "" to ""
+    }
+
+    private fun appendPlaybackParameters(url: String, parameters: Map<String, String>): String {
+        if (url.isBlank() || parameters.isEmpty()) return url
+        val fragmentAt = url.indexOf('#')
+        val base = if (fragmentAt >= 0) url.substring(0, fragmentAt) else url
+        val fragment = if (fragmentAt >= 0) url.substring(fragmentAt) else ""
+        val existingKeys = base.substringAfter('?', "")
+            .split('&')
+            .filter(String::isNotBlank)
+            .map { it.substringBefore('=') }
+            .toSet()
+        val additions = parameters.filterKeys { it !in existingKeys }
+            .entries.joinToString("&") { "${it.key}=${it.value}" }
+        if (additions.isBlank()) return url
+        return base + (if (base.contains('?')) "&" else "?") + additions + fragment
     }
 
     private fun httpsOnly(value: String): String = try {
