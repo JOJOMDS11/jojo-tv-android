@@ -2476,6 +2476,7 @@ private fun LegendaryScreen(
                         match = match,
                         event = eventsByMatch[match.id],
                         onPlay = { onPlay(match) },
+                        showEventButton = false,
                     )
                 }
             }
@@ -2586,6 +2587,8 @@ private fun LegendaryFightRow(
     match: LegendaryMatch,
     event: LibraryEvent?,
     onPlay: () -> Unit,
+    onOpenEvent: ((LibraryEvent) -> Unit)? = null,
+    showEventButton: Boolean = true,
 ) {
     val cover = match.photoUrl.ifBlank { event?.thumbnail.orEmpty() }
     val hasIndividualVideo = match.hasIndividualVideoPlayback()
@@ -2627,7 +2630,12 @@ private fun LegendaryFightRow(
                 fontSize = 11.sp,
             )
         }
-        FocusAction("ASSISTIR LUTA", primary = true, compact = true, onClick = onPlay)
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            FocusAction("ASSISTIR LUTA", primary = true, compact = true, onClick = onPlay)
+            if (showEventButton && event != null && onOpenEvent != null) {
+                FocusAction("VER SHOW", compact = true, onClick = { onOpenEvent(event) })
+            }
+        }
     }
 }
 
