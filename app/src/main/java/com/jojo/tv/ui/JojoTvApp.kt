@@ -2799,7 +2799,7 @@ private fun LegendaryScreen(
     var selectedBrand by rememberSaveable { mutableStateOf("TODAS") }
     var selectedYear by rememberSaveable { mutableStateOf(0) }
     var selectedVideoType by rememberSaveable { mutableStateOf("TODAS") }
-    var onlyIndividualMatches by rememberSaveable { mutableStateOf(false) }
+    var onlyIndividualMatches by rememberSaveable { mutableStateOf(true) }
     var searchDraft by rememberSaveable { mutableStateOf("") }
     var appliedSearch by rememberSaveable { mutableStateOf("") }
     var pageIndex by rememberSaveable { mutableStateOf(0) }
