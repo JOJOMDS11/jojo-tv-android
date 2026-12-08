@@ -1386,7 +1386,7 @@ fun JojoTvApp() {
     LaunchedEffect(Unit) {
         while (true) {
             delay(5 * 60 * 1000L)
-            refreshPublicContent(forceRefresh = false)
+            refreshPublicContent(forceRefresh = true)
         }
     }
 
@@ -2390,7 +2390,8 @@ private fun HomeScreen(
     onOpenCompany: (String) -> Unit,
 ) {
     val playableWithArtwork = remember(events) {
-        events.filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+        // Recent entries can have an official poster before the archive video is linked.
+        events.filter { it.thumbnail.isNotBlank() }
     }
     val featured = remember(playableWithArtwork) { playableWithArtwork.maxByOrNull { it.date } }
     val latestPpv = remember(playableWithArtwork) {
@@ -2556,7 +2557,7 @@ private fun NewsScreen(
     val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
         value = withContext(Dispatchers.Default) { buildExploreIndex(recentEvents, emptyList(), withCard) }
     }
-    val latest = recentEvents.filter { it.availableVideoSources().isNotEmpty() }.take(24)
+    val latest = recentEvents.take(24)
     val latestFights = remember(fightIndex) {
         fightIndex.fights
             .filter {
@@ -2846,10 +2847,12 @@ private fun LegendaryScreen(
     // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
     val playableMatches = remember(matches, eventsByMatch) {
         matches.filter { match ->
-            ((match.stars ?: 0.0) >= 4.25 || (match.cage ?: 0.0) >= 8.0) &&
-                (match.hasIndividualVideoPlayback() ||
-                    (!match.individual && (match.videoShow != null ||
-                        eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true)))
+            val hasVideo = match.hasIndividualVideoPlayback() ||
+                (!match.individual && (match.videoShow != null ||
+                    eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true))
+            val wellRated = (match.stars ?: 0.0) >= 4.25 || (match.cage ?: 0.0) >= 8.0
+            // Approved individual-video rows remain useful even while Oracle ratings are unavailable.
+            hasVideo && (wellRated || (match.individual && match.hasIndividualVideoPlayback()))
         }
     }
     // Exibe todas as companhias recebidas, mesmo que ainda não tenham luta com vídeo próprio.
@@ -4355,6 +4358,10 @@ private fun WatchScreen(
     LaunchedEffect(featured) {
         lastFeaturedSelection = featured.joinToString("|") { it.first.eventId.ifBlank { it.first.id } }
     }
+    val visibleFeatured = remember(featured, products) {
+        if (featured.isNotEmpty()) featured
+        else products.take(12).map { Triple(it, null, null) }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -4394,7 +4401,7 @@ private fun WatchScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (featured.isEmpty()) {
+            if (visibleFeatured.isEmpty()) {
                 item {
                     EmptyRail(
                         when {
@@ -4407,11 +4414,11 @@ private fun WatchScreen(
             } else {
                 item {
                     androidx.tv.material3.Text(
-                        "${featured.size} PPV(s) selecionados · até 5 por atualização",
+                        if (featured.isNotEmpty()) "${featured.size} PPV(s) com boa avaliação e vídeo" else "Seus PPVs adquiridos · aguardando vínculo de lutas/avaliações",
                         color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     )
                 }
-                items(featured, key = { "featured-ppv-${it.first.id}-${it.first.eventId}" }) { (product, won, cage) ->
+                items(visibleFeatured, key = { "featured-ppv-${it.first.id}-${it.first.eventId}" }) { (product, won, cage) ->
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -4428,8 +4435,8 @@ private fun WatchScreen(
                                 listOfNotNull(
                                     won?.let { "WON ${formatLegendaryScore(it)}★" },
                                     cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" },
-                                ).joinToString(" · "),
-                                color = Gold, fontSize = 12.sp,
+                                ).joinToString(" · ").ifBlank { "Lutas/avaliações ainda não vinculadas" },
+                                color = if (won != null || cage != null) Gold else Muted, fontSize = 12.sp,
                             )
                             if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) {
                                 FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onOpen(product) })
