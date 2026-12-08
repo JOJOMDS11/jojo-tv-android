@@ -472,6 +472,7 @@ fun JojoTvApp() {
     var selectedCardProductLoading by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf("") }
     var activitySyncMessage by remember { mutableStateOf("") }
+    var activitySyncRevision by remember { mutableStateOf(0) }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var exitConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
@@ -522,6 +523,20 @@ fun JojoTvApp() {
         tvPreferences.edit().putBoolean("jojo_player_experimental_enabled", jojoPlayerEnabled).apply()
     }
 
+    fun clearLocalAppCache(): String = runCatching {
+        val cacheFiles = context.cacheDir.listFiles()?.toList().orEmpty()
+        val externalFiles = context.externalCacheDir?.listFiles()?.toList().orEmpty()
+        val failed = (cacheFiles + externalFiles).distinctBy { file -> file.absolutePath }
+            .filterNot { file -> file.deleteRecursively() }
+        context.cacheDir.mkdirs()
+        context.externalCacheDir?.mkdirs()
+        if (failed.isEmpty()) {
+            "Cache temporário limpo. Login, pareamento, avaliações e progresso foram preservados."
+        } else {
+            "Cache limpo parcialmente; ${failed.size} arquivo(s) temporário(s) estavam em uso. Login e progresso foram preservados."
+        }
+    }.getOrElse { "Não foi possível limpar o cache: ${it.message ?: "erro local"}" }
+
     suspend fun syncMemberActivity(token: String) {
         val snapshot = activityRepository.synchronize(
             deviceToken = token,
@@ -549,15 +564,8 @@ fun JojoTvApp() {
             writeLegacyPersonalRatings(tvPreferences, next)
         } else {
             activityRepository.recordRating(token, key, score)
-            scope.launch {
-                try {
-                    syncMemberActivity(token)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    activitySyncMessage = "Nota salva nesta TV; aguardando sincronização: ${error.message.orEmpty()}"
-                }
-            }
+            activitySyncMessage = "Nota salva nesta TV. Sincronizando com a conta…"
+            activitySyncRevision += 1
         }
     }
 
@@ -570,15 +578,8 @@ fun JojoTvApp() {
             legacyLegendarySeen.setWatched(id, watched)
         } else {
             activityRepository.recordWatched(token, id, watched)
-            scope.launch {
-                try {
-                    syncMemberActivity(token)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    activitySyncMessage = "Status Já vi salvo nesta TV; aguardando sincronização: ${error.message.orEmpty()}"
-                }
-            }
+            activitySyncMessage = "Status Já vi salvo nesta TV. Sincronizando com a conta…"
+            activitySyncRevision += 1
         }
     }
 
@@ -1455,16 +1456,24 @@ fun JojoTvApp() {
         }
     }
 
-    LaunchedEffect(deviceToken, memberNamespace) {
+    LaunchedEffect(deviceToken, memberNamespace, activitySyncRevision) {
         val token = deviceToken?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
-        activitySyncMessage = "Sincronizando Já vi e avaliações…"
+        if (activitySyncMessage.isBlank()) activitySyncMessage = "Sincronizando Já vi e avaliações…"
         while (true) {
             try {
                 syncMemberActivity(token)
             } catch (cancelled: CancellationException) {
+                // A saída da composição/troca de conta cancela o efeito normalmente.
+                // Não apresente esse cancelamento do Compose como falha do endpoint.
                 throw cancelled
             } catch (error: Exception) {
-                activitySyncMessage = "Sincronização pendente; seus dados locais foram preservados. ${error.message.orEmpty()}"
+                val detail = error.message.orEmpty().ifBlank { "serviço temporariamente indisponível" }
+                activitySyncMessage = if (detail.contains("Endpoint não encontrado", true) ||
+                    (error is ApiException && error.status in setOf(404, 405))) {
+                    "Sincronização pendente: falta instalar /api/tv/me/activity no backend JOJOVendas. Os dados locais foram preservados."
+                } else {
+                    "Sincronização pendente; seus dados locais foram preservados. $detail"
+                }
             }
             delay(2 * 60 * 1000L)
         }
@@ -1491,11 +1500,13 @@ fun JojoTvApp() {
 
     LaunchedEffect(destination, deviceToken, legendaryRefreshKey) {
         val onExplore = destination == Destination.EXPLORE
-        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.NEWS) return@LaunchedEffect
+        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.NEWS &&
+            destination != Destination.WATCH) return@LaunchedEffect
         if (!onExplore) {
-            // Acervo e Novidades só precisam das lutas com vídeo direto; a busca pesada de shows fica no Explorar.
+            // Acervo, Novidades e PPVs usam as notas e fontes aprovadas para enriquecer os cards.
             val lightToken = deviceToken
-            if (lightToken.isNullOrBlank() || legendaryMatches.isNotEmpty()) return@LaunchedEffect
+            if (lightToken.isNullOrBlank() ||
+                (legendaryMatches.isNotEmpty() && individualMatchesError.isBlank())) return@LaunchedEffect
             try {
                 val loadedLight = repository.loadLegendaryWithIndividual(lightToken)
                 individualMatches = loadedLight.second
@@ -1849,11 +1860,19 @@ fun JojoTvApp() {
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
-                    events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values).distinctBy { "${it.company}|${it.id}" },
+                    events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values)
+                        .distinctBy { "${it.company}|${it.id}" }
+                        .map(::eventWithPpvCard),
                     connected = !deviceToken.isNullOrBlank(),
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
-                    onRefresh = ::refreshMyAccess,
+                    matchError = individualMatchesError,
+                    onRefresh = {
+                        refreshMyAccess()
+                        legendaryRefreshKey += 1
+                        legendaryLoadedToken = ""
+                        legendaryLoadedRefreshKey = -1
+                    },
                     onOpen = ::playOwnedProduct,
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                 )
@@ -1865,6 +1884,7 @@ fun JojoTvApp() {
                     deviceName = Build.MODEL ?: "Android TV",
                     appVersion = com.jojo.tv.BuildConfig.VERSION_NAME,
                     message = listOf(accountMessage, activitySyncMessage).filter(String::isNotBlank).joinToString("\n"),
+                    onClearCache = ::clearLocalAppCache,
                     onPreferences = { destination = Destination.PREFERENCES },
                     updateMessage = updateCheckMessage,
                     onCheckUpdate = ::checkUpdateNow,
@@ -1926,15 +1946,7 @@ fun JojoTvApp() {
                 Destination.PREFERENCES -> TvPreferencesScreen(
                     favoriteCompanies = favoriteCompanies,
                     onToggleFavorite = ::toggleFavoriteCompany,
-                    onClearCache = {
-                        runCatching {
-                            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                            context.externalCacheDir?.listFiles()?.forEach { it.deleteRecursively() }
-                            context.cacheDir.mkdirs()
-                            context.externalCacheDir?.mkdirs()
-                            "Cache temporário da JOJO TV limpo. Login, pareamento, avaliações e progresso foram preservados."
-                        }.getOrElse { "Não foi possível limpar todo o cache: ${it.message ?: "erro local"}" }
-                    },
+                    onClearCache = ::clearLocalAppCache,
                     onBack = { destination = Destination.ACCOUNT },
                 )
             }
@@ -2373,7 +2385,9 @@ private fun HomeScreen(
         playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
     }
     val latestNews = remember(playableWithArtwork) {
-        playableWithArtwork.sortedByDescending { it.addedAtMillis }.take(15)
+        playableWithArtwork.sortedWith(
+            compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title }
+        ).take(15)
     }
     LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
         item { HeroBanner(featured, onPlay, onOpenEvent) }
@@ -2514,19 +2528,17 @@ private fun NewsScreen(
             .filter { it.hasIndividualVideoPlayback() }
             .sortedWith(compareByDescending<LegendaryMatch> { it.addedAtMillis }.thenByDescending { it.date })
     }
-    val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
+    val recentCutoffDate = remember(nowMillis) {
+        SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+            .format(Date(nowMillis - 60L * 24L * 60L * 60L * 1000L))
+    }
     var contentType by rememberSaveable { mutableStateOf(0) }
-    val recentEvents = remember(events.size, catalogRevision) {
+    val recentEvents = remember(events, catalogRevision, recentCutoffDate) {
         events.asSequence()
             .filter(::isDisplayableEventTitle)
             .filter { it.thumbnail.isNotBlank() }
-            .filter { event ->
-                val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
-                    runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
-                } ?: 0L
-                added >= recentCutoff
-            }
-            .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
+            .filter { it.date.take(10) >= recentCutoffDate }
+            .sortedWith(compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title })
             .toList()
     }
     val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
@@ -2539,7 +2551,7 @@ private fun NewsScreen(
                 it.event.thumbnail.isNotBlank() &&
                     (it.match.sources.isNotEmpty() || it.event.availableVideoSources().isNotEmpty())
             }
-            .sortedWith(compareByDescending<FightRef> { it.event.addedAtMillis }.thenByDescending { it.event.date })
+            .sortedWith(compareByDescending<FightRef> { it.event.date.take(10) }.thenBy { it.event.title })
             .take(40)
     }
     val recentWindow = nowMillis - 7L * 24L * 60L * 60L * 1000L
@@ -2563,7 +2575,7 @@ private fun NewsScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 androidx.tv.material3.Text("NOVIDADES", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text("Adições recentes ao acervo, ordenadas pela aprovação — e agenda oficial sem depender da loja.", color = Muted, fontSize = 15.sp)
+                androidx.tv.material3.Text("Shows em ordem cronológica pela data do programa — e agenda oficial sem depender da loja.", color = Muted, fontSize = 15.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 FocusAction("SHOWS COMPLETOS", selected = contentType == 0, compact = true) { contentType = 0 }
@@ -3779,6 +3791,7 @@ private fun LibraryScreen(
             else -> allEvents.toList()
         }
         rows.filter(::isDisplayableEventTitle)
+            .sortedWith(compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title })
     }
     // O índice de busca só é montado quando há texto e é reaproveitado a cada letra digitada.
     val searchKeys = remember(base, searching) { if (searching) base.map(::searchKey) else emptyList() }
@@ -4246,6 +4259,7 @@ private fun WatchScreen(
     connected: Boolean,
     nowMillis: Long,
     busyMessage: String,
+    matchError: String,
     onRefresh: () -> Unit,
     onOpen: (PpvProduct) -> Unit,
     onPair: () -> Unit,
@@ -4267,7 +4281,7 @@ private fun WatchScreen(
                 listOf(product.title, product.company, product.eventDate, event?.title.orEmpty(),
                     card.joinToString(" ") { it.title }).joinToString(" ")
             )
-            if (product.watchEnabled && ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
+            if (ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
                 Triple(product, bestWon, bestCage)
             } else null
         }.distinctBy { it.first.eventId.ifBlank { it.first.id } }.let { candidates ->
@@ -4291,7 +4305,7 @@ private fun WatchScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("PPVs EM DESTAQUE", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
                     androidx.tv.material3.Text(
-                        "PPVs com boas notas, vídeo disponível e acesso liberado nesta conta.",
+                        "PPVs dos seus acessos com lutas bem avaliadas e vídeo cadastrado. A transmissão abre no horário autorizado.",
                         color = Muted, fontSize = 15.sp,
                     )
                 }
@@ -4310,6 +4324,7 @@ private fun WatchScreen(
             }
         } else {
             if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
+            if (matchError.isNotBlank()) item { StatusLine(matchError) }
             item {
                 SearchField(
                     value = query,
@@ -4321,8 +4336,11 @@ private fun WatchScreen(
             if (featured.isEmpty()) {
                 item {
                     EmptyRail(
-                        if (query.isBlank()) "Nenhum PPV com boa avaliação e vídeo disponível foi encontrado nos seus acessos."
-                        else "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
+                        when {
+                            query.isNotBlank() -> "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
+                            products.isEmpty() -> "Nenhum PPV com acesso foi retornado para esta TV. Atualize suas compras ou reconecte a conta."
+                            else -> "Seus ${products.size} acesso(s) foram carregados, mas ainda não há PPV com luta bem avaliada e vídeo aprovado compatível."
+                        }
                     )
                 }
             } else {
@@ -4338,7 +4356,10 @@ private fun WatchScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ProductCard(product, Modifier.width(270.dp), owned = true, live = false, onClick = onOpen)
+                        ProductCard(
+                            product, Modifier.width(270.dp), owned = true, live = false,
+                            onClick = { selected -> if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) onOpen(selected) },
+                        )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             androidx.tv.material3.Text(product.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             androidx.tv.material3.Text(product.company.uppercase(Locale.ROOT), color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -4349,7 +4370,15 @@ private fun WatchScreen(
                                 ).joinToString(" · "),
                                 color = Gold, fontSize = 12.sp,
                             )
-                            FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onOpen(product) })
+                            if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) {
+                                FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onOpen(product) })
+                            } else {
+                                val schedule = formatEventSchedule(product.eventDate, product.eventTime, nowMillis)
+                                androidx.tv.material3.Text(
+                                    "ACESSO CONFIRMADO · ${schedule.dateLabel} ${schedule.timeLabel} · ${schedule.countdown}",
+                                    color = Muted, fontSize = 12.sp, maxLines = 2,
+                                )
+                            }
                         }
                     }
                 }
@@ -4706,6 +4735,7 @@ private fun AccountScreen(
     deviceName: String,
     appVersion: String,
     message: String,
+    onClearCache: () -> String,
     onPreferences: () -> Unit,
     updateMessage: String,
     onCheckUpdate: () -> Unit,
@@ -4716,6 +4746,7 @@ private fun AccountScreen(
     onOpenProduct: (PpvProduct) -> Unit,
     onTestPlayers: () -> Unit,
 ) {
+    var cacheStatus by remember { mutableStateOf("") }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 26.dp),
@@ -4763,6 +4794,16 @@ private fun AccountScreen(
                     FocusAction("ABRIR JOJO WATCH", primary = true, onClick = onWatch)
                 } else FocusAction("CONECTAR PELO CELULAR", primary = true, onClick = onPair)
             }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusAction("LIMPAR CACHE DO APP", accent = true, onClick = { cacheStatus = onClearCache() })
+                androidx.tv.material3.Text(
+                    "Apaga somente arquivos temporários. Login, pareamento, avaliações e progresso ficam preservados.",
+                    color = Muted, fontSize = 12.sp, maxLines = 2, modifier = Modifier.weight(1f),
+                )
+            }
+            if (cacheStatus.isNotBlank()) StatusLine(cacheStatus)
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
