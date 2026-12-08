@@ -524,10 +524,10 @@ fun JojoTvApp() {
     }
 
     fun clearLocalAppCache(): String = runCatching {
-        val cacheFiles = context.cacheDir.listFiles().orEmpty()
-        val externalFiles = context.externalCacheDir?.listFiles().orEmpty()
-        val failed = (cacheFiles + externalFiles).distinctBy { it.absolutePath }
-            .filterNot { it.deleteRecursively() }
+        val cacheFiles = context.cacheDir.listFiles()?.toList().orEmpty()
+        val externalFiles = context.externalCacheDir?.listFiles()?.toList().orEmpty()
+        val failed = (cacheFiles + externalFiles).distinctBy { file -> file.absolutePath }
+            .filterNot { file -> file.deleteRecursively() }
         context.cacheDir.mkdirs()
         context.externalCacheDir?.mkdirs()
         if (failed.isEmpty()) {
