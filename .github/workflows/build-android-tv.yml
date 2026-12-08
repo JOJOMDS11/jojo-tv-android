@@ -122,7 +122,7 @@ jobs:
         run: |
           TAG="jojo-tv-${JOJO_RELEASE_CODE}"
           TITLE="JOJO TV ${JOJO_RELEASE_NAME}"
-          NOTES="Atualização JOJO TV ${JOJO_RELEASE_NAME}: Explorar simplificado (lutas completas individuais e busca por lutador), aba AO VIVO que só pisca quando há transmissão no ar, Collision com horário correto, continuar assistindo no Acervo e descrições nos detalhes. O aplicativo verifica esta release ao iniciar."
+          NOTES="Atualização JOJO TV ${JOJO_RELEASE_NAME}: Loja renovada com destaque para ofertas, PPVs gratuitos identificados como RESGATAR GRÁTIS, resgate pelo QR Code direto na JOJO Library e atualização do acesso na TV. Mantidos o fluxo de compra paga e a reprodução pelo JOJO WATCH."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG já existe; substituindo os arquivos publicados."
