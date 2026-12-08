@@ -1609,6 +1609,22 @@ fun PlayerScreen(
                 }
             }
             if (!pointerMode) {
+                if (autoplayNeedsClick && event.keyCode in setOf(
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                )) {
+                    val web = webHolder[0] ?: return@cursorHandler true
+                    web.evaluateJavascript(FIND_PLAY_JS) { raw ->
+                        val spot = raw?.trim('"').orEmpty().split(',').mapNotNull { it.toFloatOrNull() }
+                        if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
+                            tapWebView(web, spot[0] / spot[2] * web.width, spot[1] / spot[3] * web.height)
+                        } else {
+                            dispatchWebPlayerKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
+                        }
+                        autoplayNeedsClick = false
+                        transportToast = (transportToast.first + 1) to "INICIANDO TRANSMISSÃO…"
+                    }
+                    return@cursorHandler true
+                }
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
                 val command = transportKeyFor(event.keyCode, isOkRu, isBilibili) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
