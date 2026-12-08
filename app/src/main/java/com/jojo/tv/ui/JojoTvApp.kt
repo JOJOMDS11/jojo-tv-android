@@ -1500,11 +1500,13 @@ fun JojoTvApp() {
 
     LaunchedEffect(destination, deviceToken, legendaryRefreshKey) {
         val onExplore = destination == Destination.EXPLORE
-        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.NEWS) return@LaunchedEffect
+        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.NEWS &&
+            destination != Destination.WATCH) return@LaunchedEffect
         if (!onExplore) {
-            // Acervo e Novidades só precisam das lutas com vídeo direto; a busca pesada de shows fica no Explorar.
+            // Acervo, Novidades e PPVs usam as notas e fontes aprovadas para enriquecer os cards.
             val lightToken = deviceToken
-            if (lightToken.isNullOrBlank() || legendaryMatches.isNotEmpty()) return@LaunchedEffect
+            if (lightToken.isNullOrBlank() ||
+                (legendaryMatches.isNotEmpty() && individualMatchesError.isBlank())) return@LaunchedEffect
             try {
                 val loadedLight = repository.loadLegendaryWithIndividual(lightToken)
                 individualMatches = loadedLight.second
@@ -1864,7 +1866,13 @@ fun JojoTvApp() {
                     connected = !deviceToken.isNullOrBlank(),
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
-                    onRefresh = ::refreshMyAccess,
+                    matchError = individualMatchesError,
+                    onRefresh = {
+                        refreshMyAccess()
+                        legendaryRefreshKey += 1
+                        legendaryLoadedToken = ""
+                        legendaryLoadedRefreshKey = -1
+                    },
                     onOpen = ::playOwnedProduct,
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                 )
@@ -4251,6 +4259,7 @@ private fun WatchScreen(
     connected: Boolean,
     nowMillis: Long,
     busyMessage: String,
+    matchError: String,
     onRefresh: () -> Unit,
     onOpen: (PpvProduct) -> Unit,
     onPair: () -> Unit,
@@ -4272,7 +4281,7 @@ private fun WatchScreen(
                 listOf(product.title, product.company, product.eventDate, event?.title.orEmpty(),
                     card.joinToString(" ") { it.title }).joinToString(" ")
             )
-            if (product.watchEnabled && ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
+            if (ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
                 Triple(product, bestWon, bestCage)
             } else null
         }.distinctBy { it.first.eventId.ifBlank { it.first.id } }.let { candidates ->
@@ -4315,6 +4324,7 @@ private fun WatchScreen(
             }
         } else {
             if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
+            if (matchError.isNotBlank()) item { StatusLine(matchError) }
             item {
                 SearchField(
                     value = query,
@@ -4326,7 +4336,8 @@ private fun WatchScreen(
             if (featured.isEmpty()) {
                 item {
                     EmptyRail(
-                        if (query.isBlank()) "Nenhum PPV com boa avaliação e vídeo disponível foi encontrado nos seus acessos."
+                        if (products.isEmpty()) "Nenhum PPV com acesso foi retornado para esta TV. Atualize suas compras ou reconecte a conta."
+                        else "Seus ${products.size} acesso(s) foram carregados, mas ainda não há PPV com luta bem avaliada e vídeo aprovado compatível."
                         else "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
                     )
                 }
@@ -4343,7 +4354,10 @@ private fun WatchScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ProductCard(product, Modifier.width(270.dp), owned = true, live = false, onClick = onOpen)
+                        ProductCard(
+                            product, Modifier.width(270.dp), owned = true, live = false,
+                            onClick = { if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) onOpen(it) },
+                        )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             androidx.tv.material3.Text(product.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             androidx.tv.material3.Text(product.company.uppercase(Locale.ROOT), color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -4354,7 +4368,15 @@ private fun WatchScreen(
                                 ).joinToString(" · "),
                                 color = Gold, fontSize = 12.sp,
                             )
-                            FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onOpen(product) })
+                            if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) {
+                                FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onOpen(product) })
+                            } else {
+                                val schedule = formatEventSchedule(product.eventDate, product.eventTime, nowMillis)
+                                androidx.tv.material3.Text(
+                                    "ACESSO CONFIRMADO · ${schedule.dateLabel} ${schedule.timeLabel} · ${schedule.countdown}",
+                                    color = Muted, fontSize = 12.sp, maxLines = 2,
+                                )
+                            }
                         }
                     }
                 }
@@ -4708,7 +4730,6 @@ private fun AccountScreen(
     purchased: List<PpvProduct>,
     jojoPlayerEnabled: Boolean,
     onToggleJojoPlayer: () -> Unit,
-    onClearCache: () -> String,
     deviceName: String,
     appVersion: String,
     message: String,
