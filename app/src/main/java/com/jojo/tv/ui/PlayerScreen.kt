@@ -1796,7 +1796,7 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(25_000, 90_000, 3_000, 10_000)
+                        .setBufferDurationsMs(20_000, 60_000, 2_500, 8_000)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .build()
                     ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
@@ -1818,9 +1818,9 @@ fun PlayerScreen(
                         if (grant.type == "hls" || grant.type == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
-                                    .setTargetOffsetMs(18_000L)
-                                    .setMinOffsetMs(8_000L)
-                                    .setMaxOffsetMs(30_000L)
+                                    .setTargetOffsetMs(15_000L)
+                                    .setMinOffsetMs(7_000L)
+                                    .setMaxOffsetMs(25_000L)
                                     .setMinPlaybackSpeed(0.97f)
                                     .setMaxPlaybackSpeed(1.03f)
                                     .build()
