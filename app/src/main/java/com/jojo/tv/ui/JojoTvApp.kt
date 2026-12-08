@@ -1,12 +1,18 @@
 package com.jojo.tv.ui
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.net.Uri
 import android.graphics.Color as AndroidColor
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -456,6 +462,7 @@ fun JojoTvApp() {
     var accountMessage by remember { mutableStateOf("") }
     var activitySyncMessage by remember { mutableStateOf("") }
     var disconnectConfirm by remember { mutableStateOf(false) }
+    var exitConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
     var individualMatches by remember { mutableStateOf<List<Match>>(emptyList()) }
     var individualMatchesError by remember { mutableStateOf("") }
@@ -789,8 +796,8 @@ fun JojoTvApp() {
             product.isOnAirOrToday(nowMillis) ||
                 (owned && product.watchEnabled && product.eventDayKey().isBlank() && !product.hasEndedAt(nowMillis))
         }
-        .map { (product, owned) -> LiveEntry(product, owned, product.isLiveAt(nowMillis)) }
-        .sortedByDescending { it.onAir }
+        .map { (product, owned) -> LiveEntry(product, owned, product.watchEnabled && ppvCanWatchNow(product, nowMillis)) }
+        .sortedWith(compareByDescending<LiveEntry> { it.owned && it.onAir }.thenByDescending { it.onAir }.thenByDescending { it.owned })
     val todaySchedule = liveScheduleEvents.filter { it.isTodayOrActive(nowMillis) }
     // O número sinaliza shows programados para hoje, mesmo antes do horário da transmissão.
     // Só pisca/colore quando há transmissão realmente no ar (janela de horário ou flag do servidor).
@@ -1621,6 +1628,17 @@ fun JojoTvApp() {
         }
     }
 
+    val hasOverlayForNavigation = selectedEvent != null || selectedSourceSelection != null ||
+        selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null ||
+        selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr || exitConfirm
+    BackHandler(enabled = !hasOverlayForNavigation && destination == Destination.HOME && playbackGrant == null) {
+        exitConfirm = true
+    }
+    BackHandler(enabled = !hasOverlayForNavigation && destination != Destination.HOME &&
+        destination != Destination.POST_PLAYBACK && destination != Destination.PLAYER_TESTS && playbackGrant == null) {
+        destination = Destination.HOME
+    }
+
     val endEvent = postPlaybackEvent
     val postPlaybackMatches = remember(endEvent, postPlaybackGrant, legendaryMatches, legendaryEvents) {
         if (endEvent == null) emptyList() else {
@@ -2060,8 +2078,39 @@ fun JojoTvApp() {
                     }
                 },
                 onRescueFree = {
-                    checkoutUrl = freePpvRescueUrl(product.id)
-                    busyMessage = "Leia o QR com o celular, resgate na JOJO Library e depois atualize o acesso nesta TV."
+                    val token = deviceToken
+                    if (token.isNullOrBlank()) {
+                        selectedProduct = null
+                        destination = Destination.PAIR
+                        if (pairing == null) startPairing()
+                    } else {
+                        scope.launch {
+                            busyMessage = "Resgatando sua oferta grátis na conta JOJO desta TV…"
+                            try {
+                                repository.rescueFreeOffer(product.id, token)
+                                val mine = enrichPurchasedProducts(repository.loadMyAccess(token))
+                                ownedProducts.clear()
+                                ownedProducts.addAll(mine)
+                                val confirmed = mine.any { owned ->
+                                    (product.eventId.isNotBlank() && owned.eventId == product.eventId) || owned.id == product.id
+                                }
+                                if (!confirmed) {
+                                    throw IllegalStateException("O resgate foi enviado, mas o acesso ainda não apareceu. Atualize os acessos e tente novamente.")
+                                }
+                                checkoutUrl = ""
+                                val now = System.currentTimeMillis()
+                                if (product.watchEnabled && ppvCanWatchNow(product, now)) {
+                                    selectedProduct = null
+                                    destination = Destination.LIVE
+                                    busyMessage = ""
+                                } else {
+                                    busyMessage = "✅ RESGATE CONFIRMADO! O acesso grátis já está na sua conta JOJO."
+                                }
+                            } catch (error: Exception) {
+                                busyMessage = error.message ?: "Não foi possível resgatar esta oferta grátis."
+                            }
+                        }
+                    }
                 },
                 onDismiss = { selectedProduct = null; checkoutUrl = ""; busyMessage = "" },
                 onBuy = {
@@ -2157,6 +2206,27 @@ fun JojoTvApp() {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         FocusAction("CANCELAR", onClick = { disconnectConfirm = false })
                         FocusAction("DESVINCULAR TV", accent = true, initialFocus = true, onClick = { disconnectThisTv() })
+                    }
+                }
+            }
+        }
+        if (exitConfirm) {
+            ModalScrim(onDismiss = { exitConfirm = false }) {
+                Column(
+                    Modifier.fillMaxWidth(0.58f).clip(RoundedCornerShape(20.dp)).background(Panel).padding(28.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    androidx.tv.material3.Text("SAIR DO JOJO TV?", color = White, fontSize = 25.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text(
+                        "Você está na tela inicial. Deseja fechar o aplicativo ou continuar assistindo?",
+                        color = Muted, fontSize = 15.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FocusAction("CONTINUAR NO APP", primary = true, initialFocus = true, onClick = { exitConfirm = false })
+                        FocusAction("SAIR DO APP", accent = true, onClick = {
+                            exitConfirm = false
+                            context.findActivity()?.finish()
+                        })
                     }
                 }
             }
@@ -3852,13 +3922,6 @@ private fun PpvProduct.storeOrderTimestamp(): Long {
 private fun PpvProduct.storeStableKey(): String =
     id.ifBlank { eventId }.ifBlank { "$company|$title|$eventDate" }
 
-private fun freePpvRescueUrl(productId: String): String =
-    Uri.parse("${NetworkApi.LIBRARY_BASE.trimEnd('/')}/")
-        .buildUpon()
-        .appendQueryParameter("ppv_product", productId)
-        .build()
-        .toString()
-
 @Composable
 private fun StoreMetric(label: String, value: Int, valueColor: Color = White) {
     Column(
@@ -4243,6 +4306,8 @@ private fun LiveScreen(
         programmingEvents.filter { it.company.equals(selectedScheduleCompany, true) }
     }
     val hasAnything = entries.isNotEmpty() || todaysEvents.isNotEmpty()
+    val entitledLiveEntries = entries.filter { it.owned && it.onAir }
+    val otherLiveEntries = entries.filterNot { it.owned && it.onAir }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -4266,6 +4331,17 @@ private fun LiveScreen(
             }
         }
         if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
+        if (entitledLiveEntries.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("● AO VIVO · ACESSO LIBERADO PARA VOCÊ", color = Color(0xFFFF718F), fontSize = 21.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text("Seu resgate ou compra já está confirmado. Entre direto na transmissão pela TV.", color = Muted, fontSize = 13.sp)
+                }
+            }
+            itemsIndexed(entitledLiveEntries, key = { _, entry -> "owned-live-${entry.product.id}-${entry.product.eventId}" }) { index, entry ->
+                LiveBanner(entry, index + 1, entitledLiveEntries.size, nowMillis, onPlay, onBuy)
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4310,12 +4386,12 @@ private fun LiveScreen(
                 ScheduleEventCard(event, nowMillis, onOpenSchedule)
             }
         }
-        if (entries.isNotEmpty()) {
+        if (otherLiveEntries.isNotEmpty()) {
             item {
-                androidx.tv.material3.Text("PPVs DA LOJA", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text("PPVS DA LOJA", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             }
-            itemsIndexed(entries, key = { _, entry -> "live-${entry.product.id}-${entry.product.eventId}" }) { index, entry ->
-                LiveBanner(entry, index + 1, entries.size, nowMillis, onPlay, onBuy)
+            itemsIndexed(otherLiveEntries, key = { _, entry -> "live-${entry.product.id}-${entry.product.eventId}" }) { index, entry ->
+                LiveBanner(entry, index + 1, otherLiveEntries.size, nowMillis, onPlay, onBuy)
             }
             if (!connected) {
                 item {
@@ -4420,13 +4496,23 @@ private fun ScheduleEventCard(
 private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: Long, onPlay: (PpvProduct) -> Unit, onBuy: (PpvProduct) -> Unit) {
     val product = entry.product
     val compact = total > 1
+    val highlightedAccess = entry.owned && entry.onAir
+    val glowTransition = rememberInfiniteTransition(label = "jojo-live-access-glow")
+    val glowAlpha by glowTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(850), repeatMode = RepeatMode.Reverse),
+        label = "jojo-live-access-glow-alpha",
+    )
     val accent = if (entry.onAir) Color(0xFFFF365D) else Gold
     val schedule = formatEventSchedule(product.eventStartsAt.ifBlank { product.eventDate }, product.eventTime, nowMillis)
-    val canWatchNow = entry.owned && ppvCanWatchNow(product, nowMillis)
+    val canWatchNow = entry.owned && product.watchEnabled && ppvCanWatchNow(product, nowMillis)
+    val cardBorder = if (highlightedAccess) accent.copy(alpha = 0.25f + glowAlpha * 0.65f) else accent
     Box(
         Modifier.fillMaxWidth().height(if (compact) 120.dp else 158.dp).clip(RoundedCornerShape(20.dp))
-            .background(Brush.horizontalGradient(listOf(if (entry.onAir) Color(0xFF5B102A) else Color(0xFF3A2C12), Color(0xFF35113C), Color(0xFF1B1530))))
-            .border(2.dp, accent, RoundedCornerShape(20.dp))
+            .background(Brush.horizontalGradient(listOf(if (highlightedAccess) Color(0xFF67142F) else if (entry.onAir) Color(0xFF5B102A) else Color(0xFF3A2C12), Color(0xFF35113C), Color(0xFF1B1530))))
+            .border(if (highlightedAccess) 4.dp else 2.dp, cardBorder, RoundedCornerShape(20.dp))
+            .then(if (highlightedAccess) Modifier.border(1.5.dp, White.copy(alpha = 0.25f + glowAlpha * 0.6f), RoundedCornerShape(20.dp)) else Modifier)
             .padding(horizontal = 24.dp, vertical = if (compact) 12.dp else 18.dp),
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -4439,8 +4525,14 @@ private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: L
                         )
                     }
                     androidx.tv.material3.Text(
-                        (if (compact) "TRANSMISSÃO $position DE $total · " else "") + if (entry.owned) "PPV COMPRADO" else "PPV À VENDA",
-                        color = Color(0xFFFFB7C7), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        (if (compact) "TRANSMISSÃO $position DE $total · " else "") + when {
+                            entry.owned && entry.onAir -> "✓ ACESSO LIBERADO"
+                            entry.owned -> "ACESSO CONFIRMADO"
+                            product.priceCents <= 0L -> "OFERTA GRÁTIS"
+                            else -> "PPV À VENDA"
+                        },
+                        color = if (entry.owned && entry.onAir) Color(0xFF8CFFC5) else Color(0xFFFFB7C7),
+                        fontSize = 12.sp, fontWeight = FontWeight.Black,
                     )
                 }
                 androidx.tv.material3.Text(
@@ -4455,21 +4547,22 @@ private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: L
                 if (!compact) {
                     androidx.tv.material3.Text(
                         when {
-                            canWatchNow -> "Sua compra foi confirmada. Reprodução liberada pelo JOJO WATCH."
-                            entry.owned -> "Sua compra foi confirmada. O botão de assistir será liberado no horário do evento."
-                            else -> "Compre pelo celular para ter acesso quando a transmissão começar."
+                            canWatchNow -> "Seu acesso está liberado. ASSISTA DIRETO PELA TV."
+                            entry.owned -> "Seu acesso está confirmado. A opção de assistir será liberada no horário do evento."
+                            product.priceCents <= 0L -> "Resgate grátis na TV para liberar a transmissão na sua conta JOJO."
+                            else -> "Compre pelo QR Code para ter acesso quando a transmissão começar."
                         },
                         color = Color(0xFFFFE6EB), fontSize = 13.sp, maxLines = 2,
                     )
                 }
             }
             if (entry.owned && canWatchNow) {
-                FocusAction("ASSISTIR AGORA", primary = true, onClick = { onPlay(product) })
+                FocusAction("ASSISTA AQUI", primary = true, live = entry.onAir, onClick = { onPlay(product) })
             } else if (entry.owned) {
                 Tag("LIBERA NO HORÁRIO", Gold)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FocusAction("COMPRAR", primary = true, compact = true, onClick = { onBuy(product) })
+                    FocusAction(if (product.priceCents <= 0L) "RESGATAR GRÁTIS" else "COMPRAR", primary = true, compact = true, onClick = { onBuy(product) })
                 }
             }
         }
@@ -5196,7 +5289,7 @@ private fun ProductDetail(
         formatEventSchedule(product.eventDate, product.eventTime, nowMillis)
     }
     val freeOffer = product.priceCents <= 0L
-    val canWatchNow = owned && ppvCanWatchNow(product, nowMillis)
+    val canWatchNow = owned && product.watchEnabled && ppvCanWatchNow(product, nowMillis)
     ModalScrim(onDismiss) {
         Row(Modifier.fillMaxWidth(0.86f).height(440.dp).clip(RoundedCornerShape(24.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF20152D), Panel, Color(0xFF151426))))
@@ -5228,14 +5321,13 @@ private fun ProductDetail(
                         if (qr != null) Image(qr.asImageBitmap(), null, Modifier.size(108.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             androidx.tv.material3.Text(
-                                if (freeOffer) "RESGATE GRATUITO PELO CELULAR" else "PAGAMENTO PELO CELULAR",
-                                color = if (freeOffer) Color(0xFF62E6A8) else Gold,
+                                "PAGAMENTO PELO CELULAR",
+                                color = Gold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             androidx.tv.material3.Text(
-                                if (freeOffer) "Escaneie o QR, entre na JOJO Library se solicitado e toque em “Acessar gratuitamente”. Depois volte à TV e confirme o resgate."
-                                else "Escaneie para pagar com segurança no celular. O acesso aparece após a confirmação do pagamento.",
+                                "Escaneie para pagar com segurança no celular. O acesso aparece após a confirmação do pagamento.",
                                 color = White,
                                 fontSize = 12.sp,
                                 maxLines = 4,
@@ -5249,12 +5341,10 @@ private fun ProductDetail(
                 Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     FocusAction("VER LUTAS VINCULADAS", accent = true, onClick = onViewCard)
                     when {
-                        canWatchNow -> FocusAction("ASSISTIR AGORA", primary = true, onClick = onPlayOwned)
+                        canWatchNow -> FocusAction("ASSISTA AQUI", primary = true, live = true, onClick = onPlayOwned)
                         owned -> androidx.tv.material3.Text("Acesso liberado. A transmissão ainda não começou. ${schedule.countdown}", color = Gold, fontSize = 13.sp)
-                        freeOffer && connected && checkoutUrl.isBlank() ->
-                            FocusAction("RESGATAR GRÁTIS", primary = true, onClick = onRescueFree)
                         freeOffer && connected ->
-                            FocusAction("QR DE RESGATE ABERTO", accent = true, onClick = onRescueFree)
+                            FocusAction("RESGATAR GRÁTIS", primary = true, onClick = onRescueFree)
                         !freeOffer ->
                             FocusAction(if (connected) "COMPRAR PELO CELULAR" else "CONECTAR TV PARA COMPRAR", primary = true, onClick = onBuy)
                         else ->
@@ -5262,9 +5352,9 @@ private fun ProductDetail(
                     }
                     FocusAction("FECHAR", onClick = onDismiss)
                 }
-                if (!owned && connected && checkoutUrl.isNotBlank()) {
+                if (!owned && connected && checkoutUrl.isNotBlank() && !freeOffer) {
                     FocusAction(
-                        if (freeOffer) "JÁ RESGATEI · ATUALIZAR ACESSO" else "JÁ PAGUEI · VERIFICAR COMPRA",
+                        "JÁ PAGUEI · VERIFICAR COMPRA",
                         accent = true,
                         onClick = onRefreshAccess,
                     )
@@ -5561,6 +5651,12 @@ private fun ModalScrim(onDismiss: () -> Unit, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun createQr(value: String): Bitmap? = runCatching {
