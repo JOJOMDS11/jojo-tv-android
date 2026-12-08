@@ -492,6 +492,13 @@ private const val FIND_PLAY_JS = """
   }
   var v = document.querySelector('video');
   if (v) { var cv = center(v); if (cv) return cv; }
+  var frames = document.querySelectorAll('iframe');
+  var best = null, bestArea = -1;
+  for (var k = 0; k < frames.length; k++) {
+    var r = frames[k].getBoundingClientRect(), area = r.width * r.height;
+    if (r.width >= 80 && r.height >= 45 && area > bestArea) { best = frames[k]; bestArea = area; }
+  }
+  if (best) { var cf = center(best); if (cf) return cf; }
   return '';
 })()
 """
@@ -677,6 +684,99 @@ private const val BILIBILI_NAV_JS = """
   return 'none';
 })(__CMD__);
 """;
+
+
+/** Navegação universal por foco para controles de players web em Android TV. */
+private const val WEB_PLAYER_NAV_JS = """
+(function (cmd) {
+  var w=window, S=w.__jojoUniversalNav||(w.__jojoUniversalNav={active:null,styles:[]});
+  function roots(){
+    var out=[document],seen=[];
+    while(out.length&&seen.length<32){
+      var root=out.shift(); if(!root||seen.indexOf(root)>=0)continue; seen.push(root);
+      var nodes=root.querySelectorAll?root.querySelectorAll('*'):[];
+      for(var i=0;i<nodes.length;i++){
+        var el=nodes[i]; if(el.shadowRoot)out.push(el.shadowRoot);
+        if(el.tagName==='IFRAME'){try{if(el.contentDocument&&el.contentDocument.documentElement)out.push(el.contentDocument);}catch(_){}}
+      }
+    } return seen;
+  }
+  function cls(el){var v=el&&el.className;return typeof v==='string'?v:(v&&v.baseVal)||'';}
+  function label(el){
+    if(!el)return '';
+    var t=(el.getAttribute&&(el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('data-action')))||'';
+    if(!t)t=(el.innerText||el.textContent||'').replace(/\s+/g,' ').trim();
+    if(!t)t=cls(el).split(/\s+/).filter(Boolean).slice(-1)[0]||el.tagName.toLowerCase();
+    return String(t).replace(/\s+/g,' ').trim().slice(0,48);
+  }
+  function visible(el){
+    if(!el||!el.isConnected||el.disabled||el.getAttribute('aria-hidden')==='true')return false;
+    var d=el.ownerDocument||document,v=d.defaultView||w,s;
+    try{s=v.getComputedStyle(el);}catch(_){return false;}
+    if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity||1)===0)return false;
+    var r=el.getBoundingClientRect();
+    return r.width>=8&&r.height>=6&&r.right>0&&r.bottom>0&&r.left<(v.innerWidth||99999)&&r.top<(v.innerHeight||99999);
+  }
+  function slider(el){return (el.tagName==='INPUT'&&String(el.type).toLowerCase()==='range')||(el.getAttribute&&el.getAttribute('role')==='slider')||/(progress|seek|timebar|scrubber)/i.test(cls(el)+' '+label(el));}
+  function controls(){
+    var sel='button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title],[class*="play"],[class*="pause"],[class*="control"],[class*="quality"],[class*="resolution"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="progress"],[class*="seek"],[class*="scrubber"],[class*="speed"],[class*="close"]';
+    var out=[],seen=[];
+    roots().forEach(function(root){
+      if(!root.querySelectorAll)return;
+      var nodes=root.querySelectorAll(sel);
+      for(var i=0;i<nodes.length;i++){
+        var e=nodes[i],t=label(e),c=cls(e)+' '+t;
+        if(seen.indexOf(e)>=0||!visible(e)||/^(BODY|HTML|VIDEO|IFRAME|SCRIPT|STYLE|OPTION)$/.test(e.tagName)||t.length>64)continue;
+        var semantic=e.matches('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title]');
+        var custom=/(play|pause|control|quality|resolution|volume|fullscreen|setting|subtitle|audio|progress|seek|scrubber|speed|menu|close|exit)/i.test(c);
+        if(!semantic&&!custom)continue;
+        var r=e.getBoundingClientRect();if(r.width>(w.innerWidth||99999)*.92||r.height>(w.innerHeight||99999)*.45)continue;
+        seen.push(e);out.push(e);
+      }
+    });
+    return out.filter(function(e){return !out.some(function(ch){return ch!==e&&e.contains(ch);});}).sort(function(a,b){
+      var x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return Math.abs(x.top-y.top)>4?x.top-y.top:x.left-y.left;
+    });
+  }
+  function styleFocus(){
+    roots().forEach(function(root){
+      if(root.querySelector&&root.querySelector('#jojo-tv-universal-focus'))return;
+      var d=root.nodeType===9?root:root.ownerDocument;if(!d||!d.createElement)return;
+      var st=d.createElement('style');st.id='jojo-tv-universal-focus';
+      st.textContent='*:focus,*:focus-visible{outline:3px solid #ffe45c!important;outline-offset:3px!important;box-shadow:0 0 0 3px rgba(255,210,0,.42)!important;border-radius:4px!important}';
+      try{(root.head||root).appendChild(st);S.styles.push(st);}catch(_){}
+    });
+  }
+  function reveal(){
+    var target=null,area=-1;
+    roots().forEach(function(root){if(!root.querySelectorAll)return;var ns=root.querySelectorAll('video,iframe');for(var i=0;i<ns.length;i++){var r=ns[i].getBoundingClientRect(),a=r.width*r.height;if(r.width>80&&r.height>45&&a>area){target=ns[i];area=a;}}});
+    if(target){var d=target.ownerDocument||document,v=d.defaultView||w,r=target.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height-12;try{target.dispatchEvent(new v.MouseEvent('mousemove',{bubbles:true,clientX:x,clientY:y,view:v}));d.dispatchEvent(new v.MouseEvent('mousemove',{bubbles:true,clientX:x,clientY:y,view:v}));}catch(_){}}
+  }
+  function activeIndex(list){
+    if(S.active&&list.indexOf(S.active)>=0)return list.indexOf(S.active);
+    for(var i=0;i<list.length;i++){var e=list[i],st=(e.getAttribute('aria-selected')||'')+' '+(e.getAttribute('aria-checked')||'')+' '+(e.getAttribute('aria-current')||'')+' '+cls(e);if(/selected|checked|current|focused|active/i.test(st))return i;}
+    return list.findIndex(function(e){return e===(e.ownerDocument||document).activeElement;});
+  }
+  function focus(e){if(!e)return 'none';try{if(e.tabIndex<0)e.setAttribute('tabindex','-1');e.focus({preventScroll:true});}catch(_){try{e.focus();}catch(__){}}S.active=e;return 'focus:'+label(e);}
+  function move(dir){
+    var list=controls();if(!list.length)return 'none';var ix=activeIndex(list);
+    if(ix<0){var p=list.findIndex(function(e){return /(play|reproduzir|assistir|iniciar)/i.test(label(e));});return focus(list[p>=0?p:0]);}
+    var a=list[ix].getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2,dx=dir==='left'?-1:dir==='right'?1:0,dy=dir==='up'?-1:dir==='down'?1:0,best=-1,score=Infinity;
+    for(var i=0;i<list.length;i++){if(i===ix)continue;var r=list[i].getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,primary=dx?(x-ax)*dx:(y-ay)*dy;if(primary<=2)continue;var cross=dx?Math.abs(y-ay):Math.abs(x-ax),s=primary+cross*1.65;if(s<score){score=s;best=i;}}
+    if(best<0)best=(ix+((dir==='left'||dir==='up')?-1:1)+list.length)%list.length;return focus(list[best]);
+  }
+  if(cmd==='enter'){styleFocus();S.enabled=true;reveal();var l=controls();if(!l.length)return 'none';var p=l.findIndex(function(e){return /(play|reproduzir|assistir|iniciar)/i.test(label(e));});return focus(l[p>=0?p:0]);}
+  if(cmd==='up'||cmd==='down'||cmd==='left'||cmd==='right')return move(cmd);
+  if(cmd==='kind'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;return !e?'none':slider(e)?'slider':'control';}
+  if(cmd==='activate'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;if(!e)return 'none';if(slider(e))return 'slider';try{e.click();return 'activated:'+label(e);}catch(_){return 'none';}}
+  if(cmd==='exit'){S.enabled=false;try{if(S.active&&S.active.blur)S.active.blur();}catch(_){}S.active=null;S.styles.forEach(function(st){try{if(st.parentNode)st.parentNode.removeChild(st);}catch(_){}});S.styles=[];return 'exit';}
+  return 'none';
+})(__CMD__);
+""";
+
+private fun webPlayerNavScript(command: String): String =
+    WEB_PLAYER_NAV_JS.replace("__CMD__", "'" + command + "'")
+
 
 /** Teclas do controle remoto no menu de qualidade OK.ru. */
 private const val OKRU_QUALITY_NAV_JS = """
@@ -951,6 +1051,8 @@ fun PlayerScreen(
     jojoPlayerEnabled: Boolean = false,
     onFinished: () -> Unit = {},
 ) {
+    @Suppress("NAME_SHADOWING")
+    val jojoPlayerEnabled = true // controles JOJO sempre ativos nas fontes nativas
     val context = LocalContext.current
     val activity = context as? Activity
     val wasWindowFullscreen = remember(activity) {
@@ -995,9 +1097,21 @@ fun PlayerScreen(
     var nativePosition by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
     var nativeDuration by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
     var nativeIsPlaying by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
+    var nativeBuffered by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
+    var nativeBarVisible by remember(grant.sessionToken, grant.url) { mutableStateOf(true) }
+    var nativeKick by remember(grant.sessionToken, grant.url) { mutableStateOf(1) }
+    var nativeLabel by remember(grant.sessionToken, grant.url) { mutableStateOf("") }
+    var nativeSpeed by remember(grant.sessionToken, grant.url) { mutableStateOf(1f) }
+    val nativePlayerHolder = remember { arrayOfNulls<ExoPlayer>(1) }
+    LaunchedEffect(nativeKick) {
+        nativeBarVisible = true
+        delay(4000)
+        nativeBarVisible = false
+    }
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
     var pointerMode by remember(grant.sessionToken) { mutableStateOf(false) }
+    var webNavMode by remember(grant.sessionToken) { mutableStateOf(false) }
     var bilibiliNavMode by remember(grant.sessionToken) { mutableStateOf(false) }
     var okRuNavMode by remember(grant.sessionToken) { mutableStateOf(false) }
     var autoplayNeedsClick by remember(grant.sessionToken) { mutableStateOf(false) }
@@ -1115,6 +1229,35 @@ fun PlayerScreen(
             if (okRuNavMode == enabled) web.requestFocus()
         }
     }
+
+    fun dispatchWebPlayerKey(web: WebView, keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        web.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        web.dispatchKeyEvent(KeyEvent(now, now + 1, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+    fun setWebNavMode(enabled: Boolean) {
+        webNavMode = enabled
+        setPointerMode(false)
+        if (okRuNavMode) setOkRuNavMode(false)
+        if (bilibiliNavMode) setBilibiliNavMode(false)
+        hintVisible = true
+        val web = webHolder[0] ?: return
+        web.isFocusable = true
+        web.isFocusableInTouchMode = true
+        web.requestFocus()
+        web.evaluateJavascript(webPlayerNavScript(if (enabled) "enter" else "exit")) { raw ->
+            val result = raw?.trim('"').orEmpty()
+            if (enabled) {
+                if (result == "none") {
+                    web.requestFocus()
+                    dispatchWebPlayerKey(web, KeyEvent.KEYCODE_TAB)
+                }
+                transportToast = (transportToast.first + 1) to
+                    if (result == "none") "NAVEGAÇÃO ATIVA · CONTROLES DO PROVEDOR · OK CONFIRMA"
+                    else "NAVEGAÇÃO ATIVA · " + result.removePrefix("focus:")
+            }
+        }
+    }
     var cursorBackKeyConsumed by remember(grant.sessionToken) { mutableStateOf(false) }
     val fullscreenViewHolder = remember { arrayOfNulls<View>(1) }
     val fullscreenCallbackHolder = remember { arrayOfNulls<WebChromeClient.CustomViewCallback>(1) }
@@ -1196,15 +1339,73 @@ fun PlayerScreen(
     DisposableEffect(grant.sessionToken, grant.type) {
         PlayerOverlayKeys.onToggle = { overlaysVisible = !overlaysVisible }
         PlayerCursorKeys.onKey = cursorHandler@{ event ->
-            if (grant.type != "iframe") return@cursorHandler false
+            if (grant.type != "iframe") {
+                val exo = nativePlayerHolder[0] ?: return@cursorHandler false
+                val code = event.keyCode
+                val mine = code in setOf(
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
+                    KeyEvent.KEYCODE_PROG_GREEN, KeyEvent.KEYCODE_PROG_YELLOW,
+                )
+                if (!mine) return@cursorHandler false
+                if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler true
+                fun seekBy(deltaMs: Long, label: String) {
+                    val duration = exo.duration.takeIf { it > 0L }
+                    var target = (exo.currentPosition + deltaMs).coerceAtLeast(0L)
+                    if (duration != null) target = target.coerceAtMost((duration - 1000L).coerceAtLeast(0L))
+                    exo.seekTo(target)
+                    nativeLabel = label
+                    nativeKick += 1
+                }
+                val step = 10_000L * (1 + (event.repeatCount / 4).coerceAtMost(5))
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
+                        if (event.repeatCount == 0) {
+                            val willPlay = !exo.isPlaying
+                            if (willPlay) exo.play() else exo.pause()
+                            nativeLabel = if (willPlay) "▶ Reproduzindo" else "⏸ Pausado"
+                            nativeKick += 1
+                        }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> { exo.play(); nativeLabel = "▶ Reproduzindo"; nativeKick += 1 }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { exo.pause(); nativeLabel = "⏸ Pausado"; nativeKick += 1 }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> seekBy(-step, "⏪ −" + step / 1000L + "s")
+                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seekBy(step, "⏩ +" + step / 1000L + "s")
+                    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> seekBy(300_000L, "⏩ +5 min")
+                    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> seekBy(-300_000L, "⏪ −5 min")
+                    KeyEvent.KEYCODE_DPAD_UP -> nativeKick += 1
+                    KeyEvent.KEYCODE_DPAD_DOWN -> nativeBarVisible = false
+                    KeyEvent.KEYCODE_PROG_YELLOW -> if (event.repeatCount == 0) {
+                        val speeds = listOf(1f, 1.25f, 1.5f, 2f)
+                        val current = speeds.indexOf(nativeSpeed).let { if (it < 0) 0 else it }
+                        val next = speeds[(current + 1) % speeds.size]
+                        exo.setPlaybackSpeed(next)
+                        nativeSpeed = next
+                        nativeLabel = "Velocidade " + next + "x"
+                        nativeKick += 1
+                    }
+                    KeyEvent.KEYCODE_PROG_GREEN -> if (event.repeatCount == 0 && !finishNotified) {
+                        finishNotified = true
+                        finishCallbackNow.value()
+                    }
+                }
+                return@cursorHandler true
+            }
             val blueKey = event.keyCode == KeyEvent.KEYCODE_PROG_BLUE
-            val longDown = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.repeatCount >= 2
             if (event.action == KeyEvent.ACTION_UP) {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
                     val consumed = cursorBackKeyConsumed
                     cursorBackKeyConsumed = false
                     if (consumed) return@cursorHandler true
                 }
+                if (webNavMode && event.keyCode in setOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+                )) return@cursorHandler true
                 if (isOkRu && okRuNavMode && event.keyCode in setOf(
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
@@ -1216,7 +1417,7 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
                 )) return@cursorHandler true
-                return@cursorHandler pointerMode || blueKey || longDown || transportKeyFor(event.keyCode, isOkRu, isBilibili) != null
+                return@cursorHandler pointerMode || blueKey || transportKeyFor(event.keyCode, isOkRu, isBilibili) != null
             }
             if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler false
 
@@ -1244,13 +1445,75 @@ fun PlayerScreen(
             }
 
             if (blueKey) {
-                val enableMouse = !pointerMode
-                if (okRuNavMode) setOkRuNavMode(false)
-                if (bilibiliNavMode) setBilibiliNavMode(false)
-                setPointerMode(enableMouse)
+                val enablingNavigation = !webNavMode
+                setWebNavMode(enablingNavigation)
                 transportToast = (transportToast.first + 1) to
-                    if (enableMouse) "MOUSE ATIVADO · SETAS MOVEM · OK CLICA" else "MOUSE DESATIVADO"
+                    if (enablingNavigation) "NAVEGAÇÃO ATIVADA · SETAS ESCOLHEM · OK CONFIRMA" else "NAVEGAÇÃO DESATIVADA"
                 return@cursorHandler true
+            }
+            if (webNavMode) {
+                val web = webHolder[0] ?: return@cursorHandler true
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                        cursorBackKeyConsumed = true
+                        if (webFullscreen) exitWebFullscreen() else setWebNavMode(false)
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val keyCode = event.keyCode
+                        val command = when (keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP -> "up"
+                            KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+                            KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+                            else -> "right"
+                        }
+                        if (isOkRu && keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
+                            web.evaluateJavascript(okRuQualityNavScript(command)) { raw ->
+                                val result = raw?.trim('"').orEmpty()
+                                if (result == "none") {
+                                    web.evaluateJavascript(webPlayerNavScript(command)) { nav ->
+                                        val moved = nav?.trim('"').orEmpty()
+                                        if (moved == "none") dispatchWebPlayerKey(web, keyCode)
+                                        else transportToast = (transportToast.first + 1) to moved.removePrefix("focus:")
+                                    }
+                                } else {
+                                    transportToast = (transportToast.first + 1) to
+                                        if (result.startsWith("moved:")) "QUALIDADE · " + result.substringAfter(':') else result
+                                }
+                            }
+                        } else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            web.evaluateJavascript(webPlayerNavScript("kind")) { raw ->
+                                if (raw?.trim('"') == "slider") {
+                                    dispatchWebPlayerKey(web, keyCode)
+                                } else {
+                                    web.evaluateJavascript(webPlayerNavScript(command)) { nav ->
+                                        val moved = nav?.trim('"').orEmpty()
+                                        if (moved == "none") dispatchWebPlayerKey(web, keyCode)
+                                        else transportToast = (transportToast.first + 1) to moved.removePrefix("focus:")
+                                    }
+                                }
+                            }
+                        } else {
+                            web.evaluateJavascript(webPlayerNavScript(command)) { raw ->
+                                val moved = raw?.trim('"').orEmpty()
+                                if (moved == "none") dispatchWebPlayerKey(web, keyCode)
+                                else transportToast = (transportToast.first + 1) to moved.removePrefix("focus:")
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        web.evaluateJavascript(webPlayerNavScript("activate")) { raw ->
+                            val result = raw?.trim('"').orEmpty()
+                            when {
+                                result == "none" || result == "slider" -> dispatchWebPlayerKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
+                                else -> transportToast = (transportToast.first + 1) to result.removePrefix("activated:")
+                            }
+                        }
+                        return@cursorHandler true
+                    }
+                }
             }
             if (isOkRu && okRuNavMode) {
                 when (event.keyCode) {
@@ -1346,11 +1609,23 @@ fun PlayerScreen(
                     }
                 }
             }
-            if (!pointerMode && longDown && !isBilibili && !isOkRu) {
-                setPointerMode(true)
-                return@cursorHandler true
-            }
             if (!pointerMode) {
+                if (autoplayNeedsClick && event.keyCode in setOf(
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                )) {
+                    val web = webHolder[0] ?: return@cursorHandler true
+                    web.evaluateJavascript(FIND_PLAY_JS) { raw ->
+                        val spot = raw?.trim('"').orEmpty().split(',').mapNotNull { it.toFloatOrNull() }
+                        if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
+                            tapWebView(web, spot[0] / spot[2] * web.width, spot[1] / spot[3] * web.height)
+                        } else {
+                            dispatchWebPlayerKey(web, KeyEvent.KEYCODE_DPAD_CENTER)
+                        }
+                        autoplayNeedsClick = false
+                        transportToast = (transportToast.first + 1) to "INICIANDO TRANSMISSÃO…"
+                    }
+                    return@cursorHandler true
+                }
                 if (isOkRu && com.jojo.tv.BuildConfig.DEBUG && transportMode == 3 && transportKeyFor(event.keyCode, true) != null) return@cursorHandler false
                 val command = transportKeyFor(event.keyCode, isOkRu, isBilibili) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
@@ -1453,7 +1728,7 @@ fun PlayerScreen(
         delay(if (transportToast.second.startsWith("diag ")) 12_000 else 1800)
         transportToast = transportToast.first to ""
     }
-    // Tenta autoplay por alguns segundos. Se o OK.ru exigir um gesto humano, deixa o cursor pronto no botão real.
+    // Autoplay web: uma tentativa play e um único toque de fallback, sem cliques repetidos.
     LaunchedEffect(grant.url, pageLoading) {
         if (grant.type != "iframe" || pageLoading) return@LaunchedEffect
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -1461,47 +1736,47 @@ fun PlayerScreen(
         val root = webRootHolder[0] ?: return@LaunchedEffect
         if (root.width <= 0 || root.height <= 0) return@LaunchedEffect
 
-        // OK.ru expõe o <video> no documento do embed; aproveita isso para abrir o ponto
-        // exato quando uma luta individual usa o vídeo do show como fonte.
         val initialSeekSeconds = (grant.startPositionMillis / 1000L)
             .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         if (isOkRu && initialSeekSeconds > 0) {
-            for (attempt in 0 until 8) {
+            for (attempt in 0 until 6) {
                 val seekResult = web.evalString(transportScript("seek", initialSeekSeconds))
                 if (seekResult.startsWith("seek-requested:")) break
-                delay(400L)
+                delay(300L)
             }
         }
 
-        repeat(7) { attempt ->
-            delay(if (attempt == 0) 900L else 800L)
-            if (webFullscreen || pointerMode || okRuNavMode) return@LaunchedEffect
-            val state = web.evalString(transportScript("state"))
-            if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
-                autoplayNeedsClick = false
-                return@LaunchedEffect
-            }
+        delay(700L)
+        if (webFullscreen || webNavMode) return@LaunchedEffect
 
-            web.evalString(transportScript("play"))
-            delay(350)
-            val afterPlay = web.evalString(transportScript("state"))
-            if (afterPlay == "playing" || (afterPlay == "none" && audio?.isMusicActive == true)) {
-                autoplayNeedsClick = false
-                return@LaunchedEffect
-            }
-
-            val spot = web.evalString(FIND_PLAY_JS).split(',').mapNotNull { it.toFloatOrNull() }
-            if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
-                tapWebView(web, spot[0] / spot[2] * web.width, spot[1] / spot[3] * web.height)
-            }
+        var state = web.evalString(transportScript("state"))
+        if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
+            autoplayNeedsClick = false
+            return@LaunchedEffect
         }
 
-        if (web.evalString(transportScript("state")) != "playing" &&
-            !(audio?.isMusicActive == true)) {
-            autoplayNeedsClick = true
-            setPointerMode(true)
+        web.evalString(transportScript("play"))
+        delay(1000L)
+        state = web.evalString(transportScript("state"))
+        if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
+            autoplayNeedsClick = false
+            return@LaunchedEffect
+        }
+
+        val spot = web.evalString(FIND_PLAY_JS).split(',').mapNotNull { it.toFloatOrNull() }
+        if (spot.size == 4 && spot[2] > 0f && spot[3] > 0f) {
+            tapWebView(web, spot[0] / spot[2] * web.width, spot[1] / spot[3] * web.height)
+            delay(1500L)
+        }
+
+        state = web.evalString(transportScript("state"))
+        val playing = state == "playing" || (state == "none" && audio?.isMusicActive == true)
+        autoplayNeedsClick = !playing
+        if (!playing) {
+            transportToast = (transportToast.first + 1) to "O PROVEDOR BLOQUEOU O AUTOPLAY · PRESSIONE OK PARA INICIAR"
         }
     }
+
     LaunchedEffect(overlaysVisible) {
         if (firstRun) {
             firstRun = false
@@ -1521,7 +1796,11 @@ fun PlayerScreen(
         when (grant.type) {
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
-                    ExoPlayer.Builder(context).build().apply {
+                    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(15_000, 45_000, 1_500, 5_000)
+                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .build()
+                    ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
                         setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(C.USAGE_MEDIA)
@@ -1537,6 +1816,17 @@ fun PlayerScreen(
                             "mp4" -> itemBuilder.setMimeType("video/mp4")
                             else -> Unit
                         }
+                        if (grant.type == "hls" || grant.type == "dash") {
+                            itemBuilder.setLiveConfiguration(
+                                MediaItem.LiveConfiguration.Builder()
+                                    .setTargetOffsetMs(12_000L)
+                                    .setMinOffsetMs(5_000L)
+                                    .setMaxOffsetMs(20_000L)
+                                    .setMinPlaybackSpeed(0.97f)
+                                    .setMaxPlaybackSpeed(1.03f)
+                                    .build()
+                            )
+                        }
                         setMediaItem(itemBuilder.build())
                         if (grant.startPositionMillis > 0L) seekTo(grant.startPositionMillis)
                         prepare()
@@ -1545,6 +1835,7 @@ fun PlayerScreen(
                     }
                 }
                 DisposableEffect(player) {
+                    nativePlayerHolder[0] = player
                     val listener = object : Player.Listener {
                         override fun onPlaybackStateChanged(playbackState: Int) {
                             nativeBuffering = playbackState == Player.STATE_BUFFERING ||
@@ -1586,6 +1877,7 @@ fun PlayerScreen(
                     }
                     player.addListener(listener)
                     onDispose {
+                        nativePlayerHolder[0] = null
                         player.removeListener(listener)
                         player.release()
                     }
@@ -1601,6 +1893,7 @@ fun PlayerScreen(
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
+                        nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
                         delay(500L)
                     }
                 }
@@ -1628,48 +1921,47 @@ fun PlayerScreen(
                     },
                     update = { it.player = player },
                 )
-                if (jojoPlayerEnabled) {
-                    Row(
-                        Modifier.align(Alignment.BottomCenter)
-                            .padding(18.dp)
-                            .background(Color(0xE6080812), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                if (nativeBarVisible || !nativeIsPlaying) {
+                    androidx.tv.material3.Text(
+                        grant.title,
+                        color = Color.White, fontSize = 20.sp, maxLines = 1,
+                        modifier = Modifier.align(Alignment.TopStart).padding(22.dp)
+                            .background(Color(0x99080812), RoundedCornerShape(10.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Column(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.88f).padding(bottom = 30.dp)
+                            .background(Color(0xE6080812), RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
                     ) {
-                        val elapsedSeconds = nativePosition / 1000L
-                        val totalSeconds = nativeDuration / 1000L
-                        androidx.tv.material3.Text(
-                            (elapsedSeconds / 60L).toString().padStart(2, '0') + ":" +
-                                (elapsedSeconds % 60L).toString().padStart(2, '0') +
-                                if (totalSeconds > 0L) " / " + (totalSeconds / 60L).toString().padStart(2, '0') +
-                                    ":" + (totalSeconds % 60L).toString().padStart(2, '0') else "",
-                            color = Color.White,
-                        )
-                        androidx.tv.material3.Button(onClick = {
-                            player.seekTo((player.currentPosition - 15_000L).coerceAtLeast(0L))
-                        }) {
-                            androidx.tv.material3.Text("−15s")
+                        val elapsed = (nativePosition / 1000L).toInt()
+                        val total = (nativeDuration / 1000L).toInt()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.tv.material3.Text(
+                                nativeLabel.ifBlank { if (nativeIsPlaying) "▶ Reproduzindo" else "⏸ Pausado" } +
+                                    if (nativeSpeed != 1f) "  ·  " + nativeSpeed + "x" else "",
+                                color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f),
+                            )
+                            androidx.tv.material3.Text(
+                                formatClock(elapsed) + if (total > 0) " / " + formatClock(total) + "  ·  faltam " + formatClock(total - elapsed) else "  ·  ao vivo",
+                                color = Color(0xFFB8B3D1), fontSize = 16.sp,
+                            )
                         }
-                        androidx.tv.material3.Button(onClick = {
-                            if (player.isPlaying) player.pause() else player.play()
-                        }) {
-                            androidx.tv.material3.Text(if (nativeIsPlaying) "PAUSAR" else "CONTINUAR")
-                        }
-                        androidx.tv.material3.Button(onClick = {
-                            val duration = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-                            player.seekTo((player.currentPosition + 15_000L).coerceAtMost(duration))
-                        }) {
-                            androidx.tv.material3.Text("+15s")
-                        }
-                        androidx.tv.material3.Button(onClick = {
-                            if (!finishNotified) {
-                                finishNotified = true
-                                onFinished()
+                        Box(Modifier.fillMaxWidth().height(10.dp).background(Color(0x33FFFFFF), RoundedCornerShape(5.dp))) {
+                            if (nativeDuration > 0L) {
+                                Box(
+                                    Modifier.fillMaxWidth((nativeBuffered.toFloat() / nativeDuration).coerceIn(0f, 1f)).fillMaxHeight()
+                                        .background(Color(0x55FFFFFF), RoundedCornerShape(5.dp))
+                                )
+                                Box(
+                                    Modifier.fillMaxWidth((nativePosition.toFloat() / nativeDuration).coerceIn(0.01f, 1f)).fillMaxHeight()
+                                        .background(Color(0xFFE72ABF), RoundedCornerShape(5.dp))
+                                )
                             }
-                        }) {
-                            androidx.tv.material3.Text("FINALIZAR E AVALIAR")
                         }
+                        androidx.tv.material3.Text(
+                            "OK pausa · ← → voltar/avançar (segure acelera) · CH± 5 min · AMARELO velocidade · VERDE finalizar e avaliar",
+                            color = Color(0xFF9A95B8), fontSize = 12.sp,
+                        )
                     }
                 }
                 if (nativeBuffering && nativeError.isBlank()) {
@@ -1898,7 +2190,7 @@ fun PlayerScreen(
         }
         if (overlaysVisible) {
             androidx.tv.material3.Text(
-                (if (jojoPlayerEnabled) "PLAYER JOJO EXPERIMENTAL · " else "JOJO WATCH · ") + grant.title,
+                (if (jojoPlayerEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
@@ -1935,7 +2227,7 @@ fun PlayerScreen(
                     }
                     androidx.tv.material3.Text(
                         if (isOkRu || isBilibili) {
-                            "AZUL = MOUSE · SETAS movem · OK clica · ⚙ QUALIDADE no player · VOLTAR fecha tela cheia"
+                            "AZUL = NAVEGAÇÃO · SETAS escolhem controles · OK confirma · VOLTAR sai"
                         } else {
                             "← voltar · OK pausa/continua · → avançar (segure para acelerar) · CH± = 5 min"
                         },
@@ -1955,18 +2247,21 @@ fun PlayerScreen(
                     .background(Color(0xF2080812), RoundedCornerShape(14.dp)).padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
-        if (hintVisible || pointerMode || bilibiliNavMode || okRuNavMode) {
+        if (hintVisible || pointerMode || bilibiliNavMode || okRuNavMode || webNavMode) {
             androidx.tv.material3.Text(
                 when {
-                    pointerMode && isBilibili -> "MOUSE BILIBILI ATIVO · SETAS MOVEM · OK CLICA NO X DO POP-OUT OU NA ⚙ · AZUL DESLIGA"
-                    pointerMode && isOkRu -> "MOUSE OK.RU ATIVO · SETAS ATÉ ⚙ QUALIDADE · OK CLICA · AZUL DESLIGA"
-                    pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · MOUSE ATIVO · SETAS ATÉ PLAY · OK CLICA" else "MOUSE ATIVO · SETAS MOVEM · OK CLICA · AZUL DESLIGA"
+                    webNavMode && isOkRu -> "NAVEGAÇÃO OK.RU · SETAS escolhem controles/qualidade · OK confirma · AZUL fecha"
+                    webNavMode && isBilibili -> "NAVEGAÇÃO BILIBILI · SETAS escolhem controles · OK confirma · AZUL fecha"
+                    webNavMode -> "NAVEGAÇÃO ATIVA · SETAS escolhem controles · OK confirma · AZUL fecha"
+                    pointerMode && isBilibili -> "NAVEGAÇÃO BILIBILI · SETAS escolhem controles · OK confirma · AZUL desliga"
+                    pointerMode && isOkRu -> "NAVEGAÇÃO OK.RU · SETAS escolhem qualidade/controles · OK confirma · AZUL desliga"
+                    pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · MOUSE ATIVO · SETAS ATÉ PLAY · OK CLICA" else "NAVEGAÇÃO ATIVA · SETAS escolhem controles · OK confirma · AZUL desliga"
                     bilibiliNavMode -> "BILIBILI · ↑/↓ troca controle · ←/→ busca na barra · OK ativa · AZUL fecha"
-                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL liga MOUSE para fechar X"
+                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL navega pelos controles"
                     okRuNavMode -> "OK.RU · ↑ ↓ ← → navegam · OK seleciona · VOLTAR ou AZUL sai"
-                    overlaysVisible && isOkRu -> "OK.RU · AZUL liga MOUSE · setas movem · OK clica na engrenagem ⚙"
-                    overlaysVisible -> "Se não iniciar sozinho: AZUL ativa o MOUSE · setas movem · OK clica"
-                    else -> if (isOkRu) "OK.RU · AZUL liga MOUSE para acessar ⚙ Qualidade" else "Tela limpa · AZUL liga MOUSE para clicar no X/controles"
+                    overlaysVisible && isOkRu -> "OK.RU · AZUL ativa navegação · setas escolhem qualidade/controles · OK confirma"
+                    overlaysVisible -> "Se o provedor bloquear autoplay: OK inicia · AZUL navega pelos controles"
+                    else -> if (isOkRu) "OK.RU · AZUL ativa navegação para acessar ⚙ Qualidade" else "Tela limpa · AZUL ativa navegação por controles · OK confirma"
                 },
                 color = Color.White,
                 fontSize = 14.sp,

@@ -3884,7 +3884,7 @@ private fun LibraryScreen(
                 )
             }
             filtered.isEmpty() -> item { EmptyRail("Nenhum evento para esse filtro. Tente outra brand, outro ano ou TODAS.") }
-            else -> items(rows) { row ->
+            else -> items(rows, key = { row -> row.joinToString("|") { "${it.company}:${it.id}" } }) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     row.forEach { event -> EventCard(event, Modifier.weight(1f), onOpen) }
                     repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -4195,12 +4195,14 @@ private fun WatchScreen(
     onPair: () -> Unit,
 ) {
     // REPRISES: só shows comprados que já aconteceram. O que está no ar ou ainda vai começar fica na aba AO VIVO.
-    val pastProducts = products
+    val pastProducts = remember(products, nowMillis) {
+        products
         .groupBy { it.eventId.ifBlank { it.id } }
         .values
         .map { group -> group.firstOrNull { it.watchEnabled } ?: group.first() }
         .filter { it.hasStartedAt(nowMillis) && !it.isLiveAt(nowMillis) }
         .sortedWith(compareByDescending<PpvProduct> { it.eventDayKey() }.thenBy { it.title })
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -4255,7 +4257,8 @@ private fun LiveScreen(
     onOpenWatch: () -> Unit,
     onOpenSchedule: (ScheduledLiveEvent) -> Unit,
 ) {
-    val todaysEvents = scheduleEvents
+    val todaysEvents = remember(scheduleEvents, entries, nowMillis) {
+        scheduleEvents
         .filter { it.isTodayOrActive(nowMillis) }
         .distinctBy { event ->
             val title = normalizeArtworkTitle(event.title).removePrefix("aew").removePrefix("roh")
@@ -4276,18 +4279,22 @@ private fun LiveScreen(
                 sameDay && sameCompany && (pTitle == sTitle || (pTitle.contains("collision") && sTitle.contains("collision")))
             }
         }
-    val onAirCount = entries.count { it.onAir } + todaysEvents.count { it.isLiveAt(nowMillis) }
-    val todayCount = (
+    }
+    val onAirCount = remember(entries, todaysEvents, nowMillis) { entries.count { it.onAir } + todaysEvents.count { it.isLiveAt(nowMillis) } }
+    val todayCount = remember(entries, todaysEvents) {
+        (
         entries.map { "${it.product.company}|${it.product.eventDayKey()}|${normalizeArtworkTitle(it.product.title)}" } +
             todaysEvents.map { "${it.company}|${it.date.take(10)}|${normalizeArtworkTitle(it.title)}" }
         ).filter { key ->
             val fields = key.split('|')
             fields.size == 3 && fields[1].isNotBlank() && fields[2].isNotBlank()
         }.distinct().size
-    val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis))
+    }
+    val todayKey = remember(nowMillis) { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis)) }
     // Calendário curto: só hoje e os próximos 3 dias.
-    val limitKey = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis + 3L * 24L * 60L * 60L * 1000L))
-    val programmingEvents = scheduleEvents
+    val limitKey = remember(todayKey) { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(nowMillis + 3L * 24L * 60L * 60L * 1000L)) }
+    val programmingEvents = remember(scheduleEvents, todayKey, limitKey) {
+        scheduleEvents
         .filter { event ->
             val date = event.date.take(10)
             date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && date >= todayKey && date <= limitKey
@@ -4298,16 +4305,16 @@ private fun LiveScreen(
                 .thenBy { it.startsAt.ifBlank { it.localStart } }
                 .thenBy { it.title }
         )
-    val scheduleCompanies = programmingEvents.map { it.company.uppercase(Locale.ROOT) }.distinct().sorted()
-    var selectedScheduleCompany by remember { mutableStateOf("TODAS") }
-    val visibleProgrammingEvents = if (selectedScheduleCompany == "TODAS") {
-        programmingEvents
-    } else {
-        programmingEvents.filter { it.company.equals(selectedScheduleCompany, true) }
+    }
+    val scheduleCompanies = remember(programmingEvents) { programmingEvents.map { it.company.uppercase(Locale.ROOT) }.distinct().sorted() }
+    var selectedScheduleCompany by rememberSaveable { mutableStateOf("TODAS") }
+    val visibleProgrammingEvents = remember(programmingEvents, selectedScheduleCompany) {
+        if (selectedScheduleCompany == "TODAS") programmingEvents
+        else programmingEvents.filter { it.company.equals(selectedScheduleCompany, true) }
     }
     val hasAnything = entries.isNotEmpty() || todaysEvents.isNotEmpty()
-    val entitledLiveEntries = entries.filter { it.owned && it.onAir }
-    val otherLiveEntries = entries.filterNot { it.owned && it.onAir }
+    val entitledLiveEntries = remember(entries) { entries.filter { it.owned && it.onAir } }
+    val otherLiveEntries = remember(entries) { entries.filterNot { it.owned && it.onAir } }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -4497,13 +4504,18 @@ private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: L
     val product = entry.product
     val compact = total > 1
     val highlightedAccess = entry.owned && entry.onAir
-    val glowTransition = rememberInfiniteTransition(label = "jojo-live-access-glow")
-    val glowAlpha by glowTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(animation = tween(850), repeatMode = RepeatMode.Reverse),
-        label = "jojo-live-access-glow-alpha",
-    )
+    val glowAlpha = if (highlightedAccess) {
+        val glowTransition = rememberInfiniteTransition(label = "jojo-live-access-glow")
+        val alpha by glowTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(850), repeatMode = RepeatMode.Reverse),
+            label = "jojo-live-access-glow-alpha",
+        )
+        alpha
+    } else {
+        0.85f
+    }
     val accent = if (entry.onAir) Color(0xFFFF365D) else Gold
     val schedule = formatEventSchedule(product.eventStartsAt.ifBlank { product.eventDate }, product.eventTime, nowMillis)
     val canWatchNow = entry.owned && product.watchEnabled && ppvCanWatchNow(product, nowMillis)
