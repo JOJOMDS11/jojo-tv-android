@@ -1849,6 +1849,7 @@ fun JojoTvApp() {
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
+                    events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values).distinctBy { "${it.company}|${it.id}" },
                     connected = !deviceToken.isNullOrBlank(),
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
@@ -1925,6 +1926,15 @@ fun JojoTvApp() {
                 Destination.PREFERENCES -> TvPreferencesScreen(
                     favoriteCompanies = favoriteCompanies,
                     onToggleFavorite = ::toggleFavoriteCompany,
+                    onClearCache = {
+                        runCatching {
+                            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                            context.externalCacheDir?.listFiles()?.forEach { it.deleteRecursively() }
+                            context.cacheDir.mkdirs()
+                            context.externalCacheDir?.mkdirs()
+                            "Cache temporário da JOJO TV limpo. Login, pareamento, avaliações e progresso foram preservados."
+                        }.getOrElse { "Não foi possível limpar todo o cache: ${it.message ?: "erro local"}" }
+                    },
                     onBack = { destination = Destination.ACCOUNT },
                 )
             }
@@ -2310,8 +2320,8 @@ private fun TopBar(
             listOf(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
-                Destination.EXPLORE to "★ LENDÁRIAS",
-                Destination.WATCH to "REPRISES",
+                Destination.EXPLORE to "★ LUTAS EM DESTAQUE",
+                Destination.WATCH to "PPVs EM DESTAQUE",
             ).forEach { (item, label) ->
                 if (item == Destination.EXPLORE) {
                     // Aba de destaque: sempre com cor própria para chamar atenção.
@@ -2810,7 +2820,7 @@ private fun LegendaryScreen(
     // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
     val playableMatches = remember(matches, eventsByMatch) {
         matches.filter { match ->
-            (match.stars ?: 0.0) >= 4.25 &&
+            ((match.stars ?: 0.0) >= 4.25 || (match.cage ?: 0.0) >= 8.0) &&
                 (match.hasIndividualVideoPlayback() ||
                     (!match.individual && (match.videoShow != null ||
                         eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true)))
@@ -2928,9 +2938,9 @@ private fun LegendaryScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("★ LUTAS LENDÁRIAS", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text("★ LUTAS EM DESTAQUE", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "Lutas com nota WON de 4,25★ ou mais · agrupadas por show",
+                        "Cinco seleções aleatórias com boa avaliação e vídeo disponível · atualize para trocar",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
@@ -4213,6 +4223,7 @@ private fun StoreQrDialog(url: String, onDismiss: () -> Unit) {
 @Composable
 private fun WatchScreen(
     products: List<PpvProduct>,
+    events: List<LibraryEvent>,
     connected: Boolean,
     nowMillis: Long,
     busyMessage: String,
@@ -5098,8 +5109,10 @@ private fun PostPlaybackScreen(
 private fun TvPreferencesScreen(
     favoriteCompanies: Set<String>,
     onToggleFavorite: (String) -> Unit,
+    onClearCache: () -> String,
     onBack: () -> Unit,
 ) {
+    var cacheStatus by remember { mutableStateOf("") }
     val companies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
     Column(
         Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 26.dp),
@@ -5129,6 +5142,11 @@ private fun TvPreferencesScreen(
                 }
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            FocusAction("LIMPAR CACHE DO APP", accent = true, onClick = { cacheStatus = onClearCache() })
+            androidx.tv.material3.Text("Apaga apenas arquivos temporários e imagens em cache. Não remove login, pareamento ou progresso.", color = Muted, fontSize = 12.sp)
+        }
+        if (cacheStatus.isNotBlank()) StatusLine(cacheStatus)
         StatusLine("Configuração local: ${favoriteCompanies.size} companhia(s) favorita(s) nesta TV.")
     }
 }
