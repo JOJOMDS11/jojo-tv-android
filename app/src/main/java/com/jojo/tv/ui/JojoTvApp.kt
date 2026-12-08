@@ -1338,44 +1338,47 @@ fun JojoTvApp() {
     }
 
     LaunchedEffect(Unit) {
-        // A home abre assim que cada resposta chega; os três feeds públicos não esperam um ao outro.
-        val updateJob = async { safeJojoLoad { updater.check() } }
-        val libraryJob = async { safeJojoLoad { repository.loadLibrary() } }
-        val productsJob = async { safeJojoLoad { repository.loadPpvCatalog() } }
-        val scheduleJob = async { safeJojoLoad { repository.loadLiveSchedule() } }
-
-        updateJob.await().onSuccess { availableUpdate = it }
-        libraryJob.await().fold(
-            onSuccess = { freshLibrary ->
-                libraryEvents.clear()
-                libraryEvents.addAll(freshLibrary)
-                val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
-                var savedEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
-                if (savedEvent == null && savedEventId.isNotBlank()) {
-                    val savedCompany = tvPreferences.getString("resume_company", "").orEmpty()
-                    if (savedCompany.isNotBlank()) {
-                        val companyRows = safeJojoLoad { repository.loadCompany(savedCompany) }.getOrDefault(emptyList())
-                        savedEvent = companyRows.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
-                        if (companyRows.isNotEmpty()) companyEvents = companyRows
+        // Cada feed publica seu resultado assim que chega, sem fazer a home esperar pelo mais lento.
+        launch {
+            safeJojoLoad { updater.check() }.onSuccess { availableUpdate = it }
+        }
+        launch {
+            safeJojoLoad { repository.loadLibrary() }.fold(
+                onSuccess = { freshLibrary ->
+                    libraryEvents.clear()
+                    libraryEvents.addAll(freshLibrary)
+                    val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
+                    var savedEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
+                    if (savedEvent == null && savedEventId.isNotBlank()) {
+                        val savedCompany = tvPreferences.getString("resume_company", "").orEmpty()
+                        if (savedCompany.isNotBlank()) {
+                            val companyRows = safeJojoLoad { repository.loadCompany(savedCompany) }.getOrDefault(emptyList())
+                            savedEvent = companyRows.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
+                            if (companyRows.isNotEmpty()) companyEvents = companyRows
+                        }
                     }
-                }
-                continueWatchingEvent = savedEvent
-                continueWatchingPosition = if (savedEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
-            },
-            onFailure = { contentError = "Não foi possível carregar o acervo agora. ${it.message.orEmpty()}" },
-        )
-        productsJob.await().fold(
-            onSuccess = {
-                ppvProducts.clear()
-                ppvProducts.addAll(it)
-                refreshStoreBadge(it)
-            },
-            onFailure = { if (contentError.isBlank()) contentError = "A loja PPV não respondeu: ${it.message.orEmpty()}" },
-        )
-        scheduleJob.await().fold(
-            onSuccess = { liveScheduleEvents.clear(); liveScheduleEvents.addAll(it) },
-            onFailure = { if (contentError.isBlank()) contentError = "A agenda de eventos não respondeu: ${it.message.orEmpty()}" },
-        )
+                    continueWatchingEvent = savedEvent
+                    continueWatchingPosition = if (savedEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
+                },
+                onFailure = { contentError = "Não foi possível carregar o acervo agora. ${it.message.orEmpty()}" },
+            )
+        }
+        launch {
+            safeJojoLoad { repository.loadPpvCatalog() }.fold(
+                onSuccess = {
+                    ppvProducts.clear()
+                    ppvProducts.addAll(it)
+                    refreshStoreBadge(it)
+                },
+                onFailure = { if (contentError.isBlank()) contentError = "A loja PPV não respondeu: ${it.message.orEmpty()}" },
+            )
+        }
+        launch {
+            safeJojoLoad { repository.loadLiveSchedule() }.fold(
+                onSuccess = { liveScheduleEvents.clear(); liveScheduleEvents.addAll(it) },
+                onFailure = { if (contentError.isBlank()) contentError = "A agenda de eventos não respondeu: ${it.message.orEmpty()}" },
+            )
+        }
         if (deviceToken.isNullOrBlank()) startPairing()
     }
 
@@ -1737,7 +1740,7 @@ fun JojoTvApp() {
                     onContinue = { destination = Destination.HOME },
                 )
                 Destination.HOME -> HomeScreen(
-                    events = libraryEvents,
+                    events = libraryEvents.toList(),
                     continueWatchingEvent = continueWatchingEvent,
                     continueWatchingPosition = continueWatchingPosition,
                     onContinueWatching = { event -> playEvent(event) },
@@ -1759,7 +1762,7 @@ fun JojoTvApp() {
                     },
                 )
                 Destination.NEWS -> NewsScreen(
-                    events = libraryEvents,
+                    events = libraryEvents.toList(),
                     scheduleEvents = liveScheduleEvents,
                     nowMillis = nowMillis,
                     refreshing = publicRefreshing,
@@ -1777,7 +1780,7 @@ fun JojoTvApp() {
                     onOpenLegendaryEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                 )
                 Destination.LIBRARY -> LibraryScreen(
-                    allEvents = libraryEvents,
+                    allEvents = libraryEvents.toList(),
                     companyEvents = companyEvents,
                     loading = companyLoading,
                     selectedCompany = selectedCompany,
