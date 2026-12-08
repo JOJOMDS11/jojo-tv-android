@@ -710,6 +710,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
     }
 
+    /** Resgata uma oferta PPV de R$ 0,00 usando a conta já vinculada à própria TV. */
+    suspend fun rescueFreeOffer(productId: String, deviceToken: String) {
+        require(productId.matches(Regex("^[0-9a-fA-F-]{36}$"))) { "Oferta gratuita inválida." }
+        val body = JSONObject().put("product_id", productId)
+        api.post("${NetworkApi.PPV_API}/api/tv/free-access", body, deviceToken)
+    }
+
     /**
      * Lê a curadoria Oracle "Lutas lendárias" pelo proxy autenticado da TV.
      * O token Oracle permanece no backend; o app envia somente o device token.
