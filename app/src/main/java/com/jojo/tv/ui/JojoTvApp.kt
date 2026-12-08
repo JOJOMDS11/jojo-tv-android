@@ -1516,7 +1516,7 @@ fun JojoTvApp() {
         if (token.isNullOrBlank()) {
             legendaryMatches = emptyList()
             legendaryEvents = emptyMap()
-            legendaryError = "Conecte esta TV à sua conta JOJO Library para abrir as lutas lendárias."
+            legendaryError = "Conecte esta TV à sua conta JOJO Library para abrir as lutas em destaque."
             legendaryLoading = false
             return@LaunchedEffect
         }
@@ -1847,14 +1847,10 @@ fun JojoTvApp() {
                     onOpenEvent = { event -> selectedCardEvent = eventWithLegendaryCard(event) },
                     onPlayShow = { event -> requestEventSources(event) },
                 )
-                Destination.WATCH -> WatchScreen(
-                    products = ownedProducts.map(::productWithCover),
-                    connected = !deviceToken.isNullOrBlank(),
-                    nowMillis = nowMillis,
-                    busyMessage = busyMessage,
-                    onRefresh = ::refreshMyAccess,
-                    onOpen = ::playOwnedProduct,
-                    onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
+                Destination.WATCH -> PpvHighlightsScreen(
+                    events = libraryEvents.map(::eventWithPpvCard),
+                    onRefresh = { refreshPublicContent() },
+                    onPlay = { event -> requestEventSources(event) },
                 )
                 Destination.ACCOUNT -> AccountScreen(
                     connected = !deviceToken.isNullOrBlank(),
@@ -2310,8 +2306,8 @@ private fun TopBar(
             listOf(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
-                Destination.EXPLORE to "★ LENDÁRIAS",
-                Destination.WATCH to "REPRISES",
+                Destination.EXPLORE to "★ LUTAS EM DESTAQUE",
+                Destination.WATCH to "PPVS EM DESTAQUE",
             ).forEach { (item, label) ->
                 if (item == Destination.EXPLORE) {
                     // Aba de destaque: sempre com cor própria para chamar atenção.
@@ -2789,7 +2785,7 @@ private fun LegendaryScreen(
     var selectedBrand by rememberSaveable { mutableStateOf("TODAS") }
     var selectedYear by rememberSaveable { mutableStateOf(0) }
     var selectedVideoType by rememberSaveable { mutableStateOf("TODAS") }
-    var onlyIndividualMatches by rememberSaveable { mutableStateOf(false) }
+    var onlyIndividualMatches by rememberSaveable { mutableStateOf(true) }
     var searchDraft by rememberSaveable { mutableStateOf("") }
     var appliedSearch by rememberSaveable { mutableStateOf("") }
     var pageIndex by rememberSaveable { mutableStateOf(0) }
@@ -2928,9 +2924,9 @@ private fun LegendaryScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("★ LUTAS LENDÁRIAS", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text("★ LUTAS EM DESTAQUE", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
                     androidx.tv.material3.Text(
-                        "Lutas com nota WON de 4,25★ ou mais · agrupadas por show",
+                        "As melhores lutas com vídeo disponível · 5 escolhas aleatórias por atualização",
                         color = Muted, fontSize = 13.sp,
                     )
                 }
@@ -2958,7 +2954,7 @@ private fun LegendaryScreen(
         }
 
         if (!connected) {
-            item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar a curadoria de lutas lendárias.") }
+            item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar as lutas em destaque.") }
         } else {
             item {
                 androidx.tv.material3.Text("PESQUISAR LUTADOR OU LUTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -3035,14 +3031,14 @@ private fun LegendaryScreen(
                 )
             }
             if (loading && matches.isEmpty()) {
-                item { EmptyRail(progress.ifBlank { "Carregando lutas WON ≥ 4,25★ e seus shows…" }) }
+                item { EmptyRail(progress.ifBlank { "Carregando lutas em destaque e seus vídeos…" }) }
             } else if (filteredMatches.isEmpty()) {
                 item {
-                    EmptyRail("Nenhuma luta com nota WON de 4,25 estrelas ou mais foi encontrada para essa pesquisa.")
+                    EmptyRail("Nenhuma luta com boa avaliação e vídeo disponível foi encontrada para essa pesquisa.")
                 }
             } else if (onlyIndividualMatches) {
                 item {
-                    androidx.tv.material3.Text("LUTAS INDIVIDUAIS · WON ≥ 4,25★", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("LUTAS COM VÍDEO · WON ≥ 4,25★", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
                     LegendaryFightRow(
@@ -3053,11 +3049,11 @@ private fun LegendaryScreen(
                     )
                 }
             } else if (showRows.isEmpty()) {
-                item { EmptyRail("As lutas qualificadas não têm um show vinculado no catálogo. Tente pesquisar outro lutador.") }
+                item { EmptyRail("Não há shows vinculados com vídeo para esses filtros. Experimente outra pesquisa.") }
             } else {
                 item {
                     androidx.tv.material3.Text(
-                        "SHOWS COM LUTAS LENDÁRIAS · WON ≥ 4,25★",
+                        "SHOWS COM LUTAS EM DESTAQUE · WON ≥ 4,25★",
                         color = Gold,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
@@ -4205,6 +4201,103 @@ private fun StoreQrDialog(url: String, onDismiss: () -> Unit) {
                 androidx.tv.material3.Text("Abra a câmera do celular e leia o QR Code. A compra é feita na loja, com pagamento seguro. Depois do pagamento, o PPV aparece na aba WATCH desta TV.", color = Muted, fontSize = 15.sp)
                 androidx.tv.material3.Text(url.removePrefix("https://"), color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 FocusAction("FECHAR", primary = true, onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PpvHighlightsScreen(
+    events: List<LibraryEvent>,
+    onRefresh: () -> Unit,
+    onPlay: (LibraryEvent) -> Unit,
+) {
+    var search by rememberSaveable { mutableStateOf("") }
+    val ratedPpvs = remember(events) {
+        events.asSequence()
+            .filter { it.isPpv && it.availableVideoSources().isNotEmpty() }
+            .mapNotNull { event ->
+                val won = event.fightCard.mapNotNull { it.stars }.maxOrNull()
+                val cage = event.fightCard.mapNotNull { it.cage }.maxOrNull()
+                if ((won ?: 0.0) < 4.25 && (cage ?: 0.0) < 8.0) null
+                else Triple(event, won, cage)
+            }
+            .distinctBy { it.first.company.lowercase(Locale.ROOT) + "|" + it.first.id }
+            .sortedWith(
+                compareByDescending<Triple<LibraryEvent, Double?, Double?>> { maxOf(it.second ?: 0.0, (it.third ?: 0.0) / 2.0) }
+                    .thenByDescending { it.first.date }
+            )
+            .toList()
+    }
+    val query = remember(search) { normalizeSearch(search) }
+    val visible = remember(ratedPpvs, query) {
+        if (query.isBlank()) ratedPpvs
+        else ratedPpvs.filter { (event, _, _) ->
+            normalizeSearch(
+                listOf(event.title, event.company, event.date, event.brand, event.show,
+                    event.fightCard.joinToString(" ") { it.title + " " + it.participants }).joinToString(" ")
+            ).contains(query)
+        }
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 42.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    androidx.tv.material3.Text("PPVS EM DESTAQUE", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
+                    androidx.tv.material3.Text("Eventos bem avaliados, com vídeo disponível e botão para assistir", color = Muted, fontSize = 13.sp)
+                }
+                FocusAction("ATUALIZAR", primary = true, compact = true, onClick = onRefresh)
+            }
+        }
+        item {
+            SearchField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = "Buscar PPV, empresa ou luta do card",
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            androidx.tv.material3.Text(
+                "${visible.size} PPV(s) com boas notas e vídeo",
+                color = Muted, fontSize = 12.sp,
+            )
+        }
+        if (visible.isEmpty()) {
+            item {
+                EmptyRail(
+                    if (ratedPpvs.isEmpty()) "Ainda não há PPVs com notas altas e vídeo cadastrado no acervo."
+                    else "Nenhum PPV corresponde à sua busca."
+                )
+            }
+        } else {
+            items(visible, key = { "rated-ppv-${it.first.company}-${it.first.id}" }) { (event, won, cage) ->
+                val sources = event.availableVideoSources()
+                val dateLabel = event.date.take(10)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(15.dp),
+                ) {
+                    RemoteCover(event.thumbnail, "Capa de ${event.title}", Modifier.width(176.dp).height(100.dp), event.company)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        androidx.tv.material3.Text(event.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                        androidx.tv.material3.Text("${event.company.uppercase(Locale.ROOT)} · $dateLabel", color = Cyan, fontSize = 12.sp)
+                        androidx.tv.material3.Text(
+                            listOfNotNull(
+                                won?.let { "WON ${formatLegendaryScore(it)}★" },
+                                cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" },
+                            ).joinToString(" · "),
+                            color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        )
+                        androidx.tv.material3.Text("${event.fightCard.size} lutas no card · ${sources.size} vídeo(s)", color = Muted, fontSize = 12.sp)
+                    }
+                    FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onPlay(event) })
+                }
             }
         }
     }
