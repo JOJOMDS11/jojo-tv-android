@@ -2805,6 +2805,8 @@ private fun LegendaryScreen(
     var pageIndex by rememberSaveable { mutableStateOf(0) }
     var picker by rememberSaveable { mutableStateOf("") }
     var shuffleKey by rememberSaveable { mutableStateOf(0) }
+    var lastShowSelection by rememberSaveable { mutableStateOf("") }
+    var lastFightSelection by rememberSaveable { mutableStateOf("") }
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
@@ -2838,7 +2840,7 @@ private fun LegendaryScreen(
         playableMatches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
     }
     val ratedMatches = remember(playableMatches, selectedCompany, selectedYear) {
-        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, "WON")
+        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, "TODAS")
     }
     val searchTokens = remember(appliedSearch) {
         normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
@@ -2887,22 +2889,38 @@ private fun LegendaryScreen(
     }
     val showRows = remember(filteredMatches, eventsByMatch, onlyIndividualMatches, shuffleKey) {
         if (onlyIndividualMatches) emptyList()
-        else filteredMatches.mapNotNull { match -> eventForMatch(match)?.let { it to match } }
-            .groupBy { "${it.first.company.lowercase(Locale.ROOT)}|${it.first.id}" }
-            .values.map { group ->
-                val event = group.first().first
-                val linked = group.map { it.second }.distinctBy { it.id }
-                val highlight = linked.maxByOrNull { it.stars ?: 0.0 }
-                Triple(event, linked, highlight)
-            }
-            .shuffled().take(5)
+        else {
+            val candidates = filteredMatches.mapNotNull { match -> eventForMatch(match)?.let { it to match } }
+                .groupBy { "${it.first.company.lowercase(Locale.ROOT)}|${it.first.id}" }
+                .values.map { group ->
+                    val event = group.first().first
+                    val linked = group.map { it.second }.distinctBy { it.id }
+                    val highlight = linked.maxByOrNull { it.stars ?: it.cage ?: 0.0 }
+                    Triple(event, linked, highlight)
+                }
+            val previous = lastShowSelection.split("|").filter(String::isNotBlank).toSet()
+            val fresh = candidates.filterNot { it.first.id in previous }
+            (if (shuffleKey > 0 && fresh.size >= minOf(5, candidates.size)) fresh else candidates)
+                .shuffled().take(5)
+        }
     }
-    // Amostra aleatória real: a cada atualização são escolhidos até cinco itens do catálogo filtrado.
     val pageItemCount = if (onlyIndividualMatches) filteredMatches.size else showRows.size
     val pageCount = 1
     val safePage = 0
-    val visibleMatches = remember(filteredMatches, shuffleKey) { filteredMatches.shuffled().take(5) }
+    val visibleMatches = remember(filteredMatches, shuffleKey) {
+        val previous = lastFightSelection.split("|").filter(String::isNotBlank).toSet()
+        val fresh = filteredMatches.filterNot { it.id in previous }
+        (if (shuffleKey > 0 && fresh.size >= minOf(5, filteredMatches.size)) fresh else filteredMatches)
+            .shuffled().take(5)
+    }
     val visibleShowRows = remember(showRows) { showRows }
+
+    LaunchedEffect(showRows) {
+        lastShowSelection = showRows.joinToString("|") { it.first.id }
+    }
+    LaunchedEffect(visibleMatches) {
+        lastFightSelection = visibleMatches.joinToString("|") { it.id }
+    }
 
     LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedVideoType, onlyIndividualMatches, appliedSearch, shuffleKey) {
         pageIndex = 0
