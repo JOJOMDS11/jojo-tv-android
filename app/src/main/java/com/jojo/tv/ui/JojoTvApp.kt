@@ -1766,7 +1766,7 @@ fun JojoTvApp() {
                     refreshMessage = contentError,
                     catalogRevision = catalogRevision,
                     withCard = ::eventWithPpvCard,
-                    onRefresh = ::refreshPublicContent,
+                    onRefresh = { refreshPublicContent() },
                     onOpen = { selectedEvent = it },
                     onOpenSchedule = { selectedScheduleEvent = it },
                     onPlayFight = ::requestFightSources,
@@ -1819,7 +1819,7 @@ fun JojoTvApp() {
                     onPlay = ::playOwnedProduct,
                     onBuy = { selectedProduct = productWithCover(it) },
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
-                    onRefresh = ::refreshPublicContent,
+                    onRefresh = { refreshPublicContent() },
                     onOpenWatch = { destination = Destination.WATCH },
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
