@@ -4231,15 +4231,30 @@ private fun WatchScreen(
     onOpen: (PpvProduct) -> Unit,
     onPair: () -> Unit,
 ) {
-    // REPRISES: só shows comprados que já aconteceram. O que está no ar ou ainda vai começar fica na aba AO VIVO.
-    val pastProducts = remember(products, nowMillis) {
-        products
-        .groupBy { it.eventId.ifBlank { it.id } }
-        .values
-        .map { group -> group.firstOrNull { it.watchEnabled } ?: group.first() }
-        .filter { it.hasStartedAt(nowMillis) && !it.isLiveAt(nowMillis) }
-        .sortedWith(compareByDescending<PpvProduct> { it.eventDayKey() }.thenBy { it.title })
+    var query by rememberSaveable { mutableStateOf("") }
+    var shuffleKey by rememberSaveable { mutableStateOf(0) }
+    val featured = remember(products, events, query, shuffleKey) {
+        val tokens = normalizeSearch(query).split(' ').filter(String::isNotBlank)
+        products.mapNotNull { product ->
+            val event = findLinkedPpvEvent(product, events)
+            val card = product.fightCard + event?.fightCard.orEmpty()
+            val bestWon = card.mapNotNull { it.stars }.maxOrNull()
+            val bestCage = card.mapNotNull { it.cage }.maxOrNull()
+            val ratedWell = (bestWon ?: 0.0) >= 4.25 || (bestCage ?: 0.0) >= 8.0
+            val hasVideo = event?.availableVideoSources()?.isNotEmpty() == true ||
+                card.any { it.sources.isNotEmpty() }
+            val searchable = normalizeSearch(
+                listOf(product.title, product.company, product.eventDate, event?.title.orEmpty(),
+                    card.joinToString(" ") { it.title }).joinToString(" ")
+            )
+            if (product.watchEnabled && ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
+                Triple(product, bestWon, bestCage)
+            } else null
+        }.distinctBy { it.first.eventId.ifBlank { it.first.id } }
+            .shuffled()
+            .take(5)
     }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 24.dp),
@@ -4248,29 +4263,67 @@ private fun WatchScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    androidx.tv.material3.Text("REPRISES · JOJO WATCH", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                    androidx.tv.material3.Text("Shows que você comprou e já aconteceram. O que está no ar ou vem aí fica na aba AO VIVO.", color = Muted, fontSize = 15.sp)
+                    androidx.tv.material3.Text("PPVs EM DESTAQUE", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text(
+                        "PPVs com boas notas, vídeo disponível e acesso liberado nesta conta.",
+                        color = Muted, fontSize = 15.sp,
+                    )
                 }
-                if (connected) FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
+                if (connected) FocusAction("ATUALIZAR · OUTROS 5", primary = true, compact = true, onClick = {
+                    shuffleKey += 1
+                    onRefresh()
+                })
             }
         }
         if (!connected) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatusLine("Conecte a TV à conta que realizou a compra.")
+                    StatusLine("Conecte a TV à conta que possui os acessos aos PPVs.")
                     FocusAction("CONECTAR PELO CELULAR", accent = true, onClick = onPair)
                 }
             }
         } else {
             if (busyMessage.isNotBlank()) item { StatusLine(busyMessage) }
-            if (pastProducts.isEmpty()) {
-                item { EmptyRail("Nenhum show comprado que já tenha acontecido. Quando um PPV seu terminar, ele aparece aqui para você rever.") }
-            } else {
-                item { androidx.tv.material3.Text("${pastProducts.size} show(s) para rever", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+            item {
+                SearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "Buscar PPV, empresa ou luta",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (featured.isEmpty()) {
                 item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        items(pastProducts, key = { "watch-${it.id}-${it.eventId}" }) {
-                            ProductCard(it, Modifier.width(270.dp), owned = true, live = false, onClick = onOpen)
+                    EmptyRail(
+                        if (query.isBlank()) "Nenhum PPV com boa avaliação e vídeo disponível foi encontrado nos seus acessos."
+                        else "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
+                    )
+                }
+            } else {
+                item {
+                    androidx.tv.material3.Text(
+                        "\${featured.size} PPV(s) selecionados · até 5 por atualização",
+                        color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                items(featured, key = { "featured-ppv-\${it.first.id}-\${it.first.eventId}" }) { (product, won, cage) ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ProductCard(product, Modifier.width(270.dp), owned = true, live = false, onClick = onOpen)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            androidx.tv.material3.Text(product.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            androidx.tv.material3.Text(product.company.uppercase(Locale.ROOT), color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            androidx.tv.material3.Text(
+                                listOfNotNull(
+                                    won?.let { "WON \${formatLegendaryScore(it)}★" },
+                                    cage?.let { "CAGEMATCH \${formatLegendaryScore(it)}/10" },
+                                ).joinToString(" · "),
+                                color = Gold, fontSize = 12.sp,
+                            )
+                            FocusAction("ASSISTIR PPV", primary = true, compact = true, onClick = { onOpen(product) })
                         }
                     }
                 }
