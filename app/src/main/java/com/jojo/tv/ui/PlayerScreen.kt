@@ -1445,9 +1445,10 @@ fun PlayerScreen(
             }
 
             if (blueKey) {
-                setWebNavMode(!webNavMode)
+                val enablingNavigation = !webNavMode
+                setWebNavMode(enablingNavigation)
                 transportToast = (transportToast.first + 1) to
-                    if (webNavMode) "NAVEGAÇÃO DESATIVADA" else "NAVEGAÇÃO ATIVADA · SETAS ESCOLHEM · OK CONFIRMA"
+                    if (enablingNavigation) "NAVEGAÇÃO ATIVADA · SETAS ESCOLHEM · OK CONFIRMA" else "NAVEGAÇÃO DESATIVADA"
                 return@cursorHandler true
             }
             if (webNavMode) {
@@ -2189,7 +2190,7 @@ fun PlayerScreen(
         }
         if (overlaysVisible) {
             androidx.tv.material3.Text(
-                (if (jojoPlayerEnabled) "PLAYER JOJO EXPERIMENTAL · " else "JOJO WATCH · ") + grant.title,
+                (if (jojoPlayerEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
