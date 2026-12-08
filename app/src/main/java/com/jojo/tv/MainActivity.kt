@@ -15,6 +15,8 @@ import com.jojo.tv.ui.PlayerCursorKeys
 import com.jojo.tv.ui.PlayerOverlayKeys
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 
@@ -31,6 +33,19 @@ class MainActivity : ComponentActivity() {
         SingletonImageLoader.setSafe { context ->
             ImageLoader.Builder(context)
                 .components { add(OkHttpNetworkFetcherFactory()) }
+                // Catálogo com muitas capas: memória reduz decodificações repetidas e disco
+                // evita baixar novamente pôsteres ao trocar de aba ou reiniciar o aplicativo.
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizePercent(context, 0.20)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(context.cacheDir.resolve("jojo-tv-cover-cache"))
+                        .maxSizePercent(0.04)
+                        .build()
+                }
                 .crossfade(true)
                 .build()
         }
