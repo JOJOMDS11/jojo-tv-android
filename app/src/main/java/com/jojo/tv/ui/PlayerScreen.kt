@@ -1052,7 +1052,7 @@ fun PlayerScreen(
     onFinished: () -> Unit = {},
 ) {
     // Respeita a preferência: o player JOJO começa desligado por padrão e pode ser ativado pelo botão azul.
-    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoControlsEnabled) }
+    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoPlayerEnabled) }
     val context = LocalContext.current
     val activity = context as? Activity
     val wasWindowFullscreen = remember(activity) {
