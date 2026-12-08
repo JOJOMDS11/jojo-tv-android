@@ -1936,7 +1936,10 @@ fun PlayerScreen(
                             this.player = player
                         }
                     },
-                    update = { it.player = player },
+                    update = {
+                        it.player = player
+                        it.useController = !jojoControlsEnabled
+                    },
                 )
                 if (nativeBarVisible || !nativeIsPlaying) {
                     androidx.tv.material3.Text(
