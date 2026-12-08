@@ -283,31 +283,43 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         ppvCatalogCache.clear()
     }
 
-    /** Prévia rápida da home. A ordem usa a data de aprovação no feed de novidades, não a data histórica do show. */
+    /**
+     * Catálogo da home com fallback: fast-home é uma otimização, não a única fonte.
+     * Se esse índice estiver lento/indisponível, updates.json continua alimentando
+     * as novidades sem transformar um timeout do índice rápido em uma tela vazia.
+     */
     suspend fun loadLibrary(): List<LibraryEvent> = libraryMutex.withLock {
         libraryCache.get("home")?.let { return@withLock it }
-        val root = api.get(
-            "${NetworkApi.LIBRARY_BASE}/assets/fast-home.json",
-            timeoutSeconds = 45L,
-        )
-        val companies = root.optJSONObject("companies") ?: return@withLock emptyList()
-        // updates.json é baixado uma única vez por loadSourceCatalogue; ele fornece tanto
-        // as fontes quanto o timestamp de aprovação usado pela ordenação das Novidades.
+        val homeRoot = try {
+            api.get(
+                "${NetworkApi.LIBRARY_BASE}/assets/fast-home.json",
+                timeoutSeconds = 45L,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+
+        // updates.json é a fonte de fallback e também associa fontes aprovadas aos shows.
         val feed = loadSourceCatalogue()
         val addedAtById = feed.addedAtById
-
+        val companies = homeRoot?.optJSONObject("companies")
         val results = mutableListOf<LibraryEvent>()
-        val keys = companies.keys()
-        while (keys.hasNext()) {
-            val company = keys.next()
-            val rows = companies.optJSONArray(company) ?: continue
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                toEvent(company, row, index, requirePublicVideo = false)?.let { event ->
-                    results += event.copy(addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis)
+        if (companies != null) {
+            val keys = companies.keys()
+            while (keys.hasNext()) {
+                val company = keys.next()
+                val rows = companies.optJSONArray(company) ?: continue
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    toEvent(company, row, index, requirePublicVideo = false)?.let { event ->
+                        results += event.copy(addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis)
+                    }
                 }
             }
         }
+
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
         val enriched = results.map { event ->
@@ -319,6 +331,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             val event = enriched[index]
             "${event.company.lowercase()}|${event.date.take(10)}|${normalizeEventTitle(event.title)}"
         }.toMutableMap()
+        // Quando fast-home falha, as próprias entradas recentes do feed passam a ser a base.
         feed.extras.map { enrichEventSources(it, feed) }.forEach { extra ->
             val key = "${extra.company.lowercase()}|${extra.date.take(10)}|${normalizeEventTitle(extra.title)}"
             val existingIndex = indexByKey[key]
@@ -330,7 +343,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             }
         }
         val sorted = sortNewsEvents(enriched.filter { it.hasPlayableCatalogVideo() })
-        libraryCache.put("home", sorted)
+        if (sorted.isNotEmpty()) libraryCache.put("home", sorted)
         sorted
     }
 
@@ -533,14 +546,10 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     private fun sortEvents(list: List<LibraryEvent>): List<LibraryEvent> =
         list.sortedWith(compareByDescending<LibraryEvent> { it.date }.thenBy { it.title })
 
+    // Novidades e Acervo seguem a data em que o programa aconteceu, não a data
+    // em que alguém aprovou/adicionou o registro ao feed.
     private fun sortNewsEvents(list: List<LibraryEvent>): List<LibraryEvent> =
-        list.sortedWith(
-            compareByDescending<LibraryEvent> {
-                it.addedAtMillis.takeIf { timestamp -> timestamp > 0L }
-                    ?: parsePpvTimestamp("${it.date.take(10)}T00:00:00")
-                    ?: 0L
-            }.thenByDescending { it.date }.thenBy { it.title }
-        )
+        list.sortedWith(compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title })
 
     /** Converte uma linha do catálogo; a tela inicial pode exigir um vídeo direto, a tela da empresa não. */
     private fun toEvent(company: String, row: JSONObject, index: Int, requirePublicVideo: Boolean): LibraryEvent? {
