@@ -389,7 +389,7 @@ private fun writeLegacyPersonalRatings(
     prefs.edit().putString("jojo_tv_personal_ratings_v1", json.toString()).commit()
 }
 
-private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PLAYER_TESTS, PAIR, POST_PLAYBACK }
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, PPV_HIGHLIGHTS, WATCH, ACCOUNT, PREFERENCES, PLAYER_TESTS, PAIR, POST_PLAYBACK }
 
 @Composable
 fun JojoTvApp() {
@@ -1847,10 +1847,19 @@ fun JojoTvApp() {
                     onOpenEvent = { event -> selectedCardEvent = eventWithLegendaryCard(event) },
                     onPlayShow = { event -> requestEventSources(event) },
                 )
-                Destination.WATCH -> PpvHighlightsScreen(
+                Destination.PPV_HIGHLIGHTS -> PpvHighlightsScreen(
                     events = libraryEvents.map(::eventWithPpvCard),
                     onRefresh = { refreshPublicContent() },
                     onPlay = { event -> requestEventSources(event) },
+                )
+                Destination.WATCH -> WatchScreen(
+                    products = ownedProducts.map(::productWithCover),
+                    connected = !deviceToken.isNullOrBlank(),
+                    nowMillis = nowMillis,
+                    busyMessage = busyMessage,
+                    onRefresh = ::refreshMyAccess,
+                    onOpen = ::playOwnedProduct,
+                    onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
                 )
                 Destination.ACCOUNT -> AccountScreen(
                     connected = !deviceToken.isNullOrBlank(),
@@ -2307,7 +2316,7 @@ private fun TopBar(
                 Destination.NEWS to "NOVIDADES",
                 Destination.LIBRARY to "ACERVO",
                 Destination.EXPLORE to "★ LUTAS EM DESTAQUE",
-                Destination.WATCH to "PPVS EM DESTAQUE",
+                Destination.PPV_HIGHLIGHTS to "PPVS EM DESTAQUE",
             ).forEach { (item, label) ->
                 if (item == Destination.EXPLORE) {
                     // Aba de destaque: sempre com cor própria para chamar atenção.
