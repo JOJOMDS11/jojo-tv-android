@@ -1010,8 +1010,18 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 "archive", "internet_archive" -> "archive"
                 else -> ""
             }
-            val rawUrl = firstNonBlank(item, "url", "video_url", "source_url", "embed_url", "embedUrl")
-            val videoId = firstNonBlank(item, "videoId", "video_id", "id")
+            val rawUrl = if (provider == "dailymotion") {
+                firstNonBlank(item, "embed_url", "embedUrl", "player_url", "playerUrl", "url", "video_url", "source_url")
+            } else {
+                firstNonBlank(item, "url", "video_url", "source_url", "embed_url", "embedUrl")
+            }
+            // Dailymotion's generic "id" can be the JOJO source/match ID, not the video ID.
+            // Its video ID must come from videoId/video_id or, preferably, the canonical URL.
+            val videoId = if (provider == "dailymotion") {
+                firstNonBlank(item, "videoId", "video_id")
+            } else {
+                firstNonBlank(item, "videoId", "video_id", "id")
+            }
             var url = ""
             var playbackType = "iframe"
             var allowedHosts = emptySet<String>()
@@ -1076,11 +1086,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 }
                 "dailymotion" -> {
                     val safe = httpsOnly(rawUrl)
-                    val uri = runCatching { java.net.URI(safe) }.getOrNull()
-                    val host = uri?.host?.lowercase().orEmpty()
-                    val id = videoId.takeIf { it.matches(Regex("[A-Za-z0-9]{5,40}")) }
-                        ?: Regex("(?:video/|dai\\.ly/)([A-Za-z0-9]{5,40})").find(safe)?.groupValues?.getOrNull(1)
-                    url = if (!id.isNullOrBlank()) "https://www.dailymotion.com/embed/video/$id" else safe.takeIf { host in knownHosts.getValue("dailymotion") }.orEmpty()
+                    val playerId = firstNonBlank(
+                        item, "playerId", "player_id", "dailymotionPlayerId", "dailymotion_player_id"
+                    )
+                    // Keep the official Geo embed from /api/tv/matches. Do not replace it
+                    // with the generic embed when videoId is also present in the same row.
+                    url = DailymotionUrlNormalizer.embedUrl(safe, videoId, playerId)
                     allowedHosts = knownHosts.getValue("dailymotion")
                 }
                 "vk" -> {

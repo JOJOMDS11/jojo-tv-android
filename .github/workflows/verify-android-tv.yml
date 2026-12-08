@@ -54,6 +54,9 @@ jobs:
       - name: Compile Android TV app
         run: gradle --no-daemon :app:compileDebugKotlin --stacktrace
 
+      - name: Run Android unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest --stacktrace
+
       - name: Build JOJO TV 1.0.1 test APK
         run: |
           gradle --no-daemon :app:assembleDebug \
