@@ -2377,7 +2377,9 @@ private fun HomeScreen(
         playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
     }
     val latestNews = remember(playableWithArtwork) {
-        playableWithArtwork.sortedByDescending { it.addedAtMillis }.take(15)
+        playableWithArtwork.sortedWith(
+            compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title }
+        ).take(15)
     }
     LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
         item { HeroBanner(featured, onPlay, onOpenEvent) }
@@ -2518,19 +2520,17 @@ private fun NewsScreen(
             .filter { it.hasIndividualVideoPlayback() }
             .sortedWith(compareByDescending<LegendaryMatch> { it.addedAtMillis }.thenByDescending { it.date })
     }
-    val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
+    val recentCutoffDate = remember(nowMillis) {
+        SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+            .format(Date(nowMillis - 60L * 24L * 60L * 60L * 1000L))
+    }
     var contentType by rememberSaveable { mutableStateOf(0) }
-    val recentEvents = remember(events.size, catalogRevision) {
+    val recentEvents = remember(events, catalogRevision, recentCutoffDate) {
         events.asSequence()
             .filter(::isDisplayableEventTitle)
             .filter { it.thumbnail.isNotBlank() }
-            .filter { event ->
-                val added = event.addedAtMillis.takeIf { it > 0L } ?: event.date.takeIf { it.isNotBlank() }?.let {
-                    runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(it.take(10))?.time ?: 0L }.getOrDefault(0L)
-                } ?: 0L
-                added >= recentCutoff
-            }
-            .sortedWith(compareByDescending<LibraryEvent> { it.addedAtMillis }.thenByDescending { it.date })
+            .filter { it.date.take(10) >= recentCutoffDate }
+            .sortedWith(compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title })
             .toList()
     }
     val fightIndex by produceState(ExploreIndex(), recentEvents.size, catalogRevision) {
@@ -2543,7 +2543,7 @@ private fun NewsScreen(
                 it.event.thumbnail.isNotBlank() &&
                     (it.match.sources.isNotEmpty() || it.event.availableVideoSources().isNotEmpty())
             }
-            .sortedWith(compareByDescending<FightRef> { it.event.addedAtMillis }.thenByDescending { it.event.date })
+            .sortedWith(compareByDescending<FightRef> { it.event.date.take(10) }.thenBy { it.event.title })
             .take(40)
     }
     val recentWindow = nowMillis - 7L * 24L * 60L * 60L * 1000L
@@ -2567,7 +2567,7 @@ private fun NewsScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 androidx.tv.material3.Text("NOVIDADES", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text("Adições recentes ao acervo, ordenadas pela aprovação — e agenda oficial sem depender da loja.", color = Muted, fontSize = 15.sp)
+                androidx.tv.material3.Text("Shows em ordem cronológica pela data do programa — e agenda oficial sem depender da loja.", color = Muted, fontSize = 15.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 FocusAction("SHOWS COMPLETOS", selected = contentType == 0, compact = true) { contentType = 0 }
@@ -3783,6 +3783,7 @@ private fun LibraryScreen(
             else -> allEvents.toList()
         }
         rows.filter(::isDisplayableEventTitle)
+            .sortedWith(compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title })
     }
     // O índice de busca só é montado quando há texto e é reaproveitado a cada letra digitada.
     val searchKeys = remember(base, searching) { if (searching) base.map(::searchKey) else emptyList() }
