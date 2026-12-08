@@ -4302,11 +4302,11 @@ private fun WatchScreen(
             } else {
                 item {
                     androidx.tv.material3.Text(
-                        "\${featured.size} PPV(s) selecionados · até 5 por atualização",
+                        "${featured.size} PPV(s) selecionados · até 5 por atualização",
                         color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     )
                 }
-                items(featured, key = { "featured-ppv-\${it.first.id}-\${it.first.eventId}" }) { (product, won, cage) ->
+                items(featured, key = { "featured-ppv-${it.first.id}-${it.first.eventId}" }) { (product, won, cage) ->
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -4318,8 +4318,8 @@ private fun WatchScreen(
                             androidx.tv.material3.Text(product.company.uppercase(Locale.ROOT), color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             androidx.tv.material3.Text(
                                 listOfNotNull(
-                                    won?.let { "WON \${formatLegendaryScore(it)}★" },
-                                    cage?.let { "CAGEMATCH \${formatLegendaryScore(it)}/10" },
+                                    won?.let { "WON ${formatLegendaryScore(it)}★" },
+                                    cage?.let { "CAGEMATCH ${formatLegendaryScore(it)}/10" },
                                 ).joinToString(" · "),
                                 color = Gold, fontSize = 12.sp,
                             )
