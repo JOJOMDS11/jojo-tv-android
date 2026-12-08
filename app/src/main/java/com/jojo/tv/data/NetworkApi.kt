@@ -32,8 +32,14 @@ class NetworkApi {
     ): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
             .header("Accept", "application/json")
-            .header("Cache-Control", "no-store")
-        if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
+            // Revalida dados públicos sem proibir o armazenamento pelo CDN.
+            .header("Cache-Control", "no-cache")
+        // Dados autenticados nunca podem ser armazenados por caches compartilhados.
+        // Leituras públicas deixam a política de cache do CDN/servidor prevalecer.
+        if (!bearer.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $bearer")
+            builder.header("Cache-Control", "no-store")
+        }
         extraHeaders.forEach { (name, value) ->
             if (name.isNotBlank() && value.isNotBlank()) builder.header(name, value)
         }
@@ -51,9 +57,10 @@ class NetworkApi {
 
     /** Lê um JSON grande em streaming, sem carregar o arquivo inteiro na memória da TV. */
     suspend fun <T> streamJson(url: String, block: (android.util.JsonReader) -> T): T = withContext(Dispatchers.IO) {
+        // Os JSONs públicos e imutáveis por versão podem aproveitar o cache do CDN.
         val request = Request.Builder().url(url).get()
             .header("Accept", "application/json")
-            .header("Cache-Control", "no-store")
+            .header("Cache-Control", "no-cache")
             .build()
         streamClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw ApiException(response.code, "Erro HTTP ${response.code}")

@@ -1,6 +1,12 @@
 package com.jojo.tv.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     @Volatile
@@ -17,13 +23,19 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             bilibiliUrl.isNotBlank() ||
             fightCard.any { match -> match.sources.any { it.url.isNotBlank() } }
 
-    // Os catálogos completos de cada companhia são grandes. Mantém apenas os dois mais recentes
-    // em memória; a busca global já mantém seus próprios resultados e não precisa duplicar os 10 arquivos.
-    private val companyCache: MutableMap<String, List<LibraryEvent>> =
-        java.util.Collections.synchronizedMap(object : java.util.LinkedHashMap<String, List<LibraryEvent>>(4, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LibraryEvent>>?): Boolean = size > 2
-        })
-    private var sourceCache: SourceCatalogue? = null
+    // Snapshots públicos ficam em memória por pouco tempo; o refresh manual invalida tudo.
+    // O LRU dos catálogos mantém 4 companhias para evitar downloads ao alternar filtros.
+    private val companyCache = TimedLruCache<String, List<LibraryEvent>>(maxEntries = 4, ttlMillis = 8 * 60_000L)
+    private val sourceCache = TimedLruCache<String, SourceCatalogue>(maxEntries = 1, ttlMillis = 3 * 60_000L)
+    private val libraryCache = TimedLruCache<String, List<LibraryEvent>>(maxEntries = 1, ttlMillis = 90_000L)
+    private val scheduleCache = TimedLruCache<String, List<ScheduledLiveEvent>>(maxEntries = 1, ttlMillis = 60_000L)
+    private val ppvCatalogCache = TimedLruCache<String, List<PpvProduct>>(maxEntries = 1, ttlMillis = 60_000L)
+
+    private val sourceMutex = Mutex()
+    private val libraryMutex = Mutex()
+    private val scheduleMutex = Mutex()
+    private val ppvCatalogMutex = Mutex()
+    private val companyMutexes = ConcurrentHashMap<String, Mutex>()
 
     /** Fontes do updates.json, sem presumir que todos os vídeos estejam no Bilibili. */
     private class SourceCatalogue(
@@ -39,8 +51,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val addedAtById: Map<String, Long>,
     )
 
-    private suspend fun loadSourceCatalogue(): SourceCatalogue {
-        sourceCache?.let { return it }
+    private suspend fun loadSourceCatalogue(): SourceCatalogue = sourceMutex.withLock {
+        sourceCache.get("feed")?.let { return@withLock it }
         val byId = mutableMapOf<String, List<LibraryVideoSource>>()
         val byIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
         val approvedById = mutableMapOf<String, List<LibraryVideoSource>>()
@@ -55,7 +67,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         var complete = true
         try {
             val events = api.get(
-                "${NetworkApi.LIBRARY_BASE}/updates.json?tv_refresh=${System.currentTimeMillis()}",
+                "${NetworkApi.LIBRARY_BASE}/updates.json",
                 timeoutSeconds = 45L,
             ).optJSONArray("events")
             if (events != null) for (index in 0 until events.length()) {
@@ -133,7 +145,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         // O host HTTPS vem do monitor_api.json publicado junto ao feed, não é configurado no app.
         try {
             val config = api.get(
-                "${NetworkApi.LIBRARY_BASE}/config/monitor_api.json?tv_refresh=${System.currentTimeMillis()}",
+                "${NetworkApi.LIBRARY_BASE}/config/monitor_api.json",
                 timeoutSeconds = 8L,
             )
             val apiBase = httpsOnly(config.optString("apiBase")).trimEnd('/')
@@ -172,8 +184,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             byId, byIdentity, approvedById, approvedByIdentity,
             manualAddedById, manualAddedByIdentity, removedById, removedByIdentity, extras, addedAtById,
         )
-        if (complete) sourceCache = result
-        return result
+        if (complete) sourceCache.put("feed", result)
+        result
     }
 
     /**
@@ -265,17 +277,20 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     /** Limpa os caches locais para que a atualização manual leia os JSONs publicados novamente. */
     fun invalidateCaches() {
         companyCache.clear()
-        sourceCache = null
+        sourceCache.clear()
+        libraryCache.clear()
+        scheduleCache.clear()
+        ppvCatalogCache.clear()
     }
 
     /** Prévia rápida da home. A ordem usa a data de aprovação no feed de novidades, não a data histórica do show. */
-    suspend fun loadLibrary(): List<LibraryEvent> {
-        val refreshKey = System.currentTimeMillis()
+    suspend fun loadLibrary(): List<LibraryEvent> = libraryMutex.withLock {
+        libraryCache.get("home")?.let { return@withLock it }
         val root = api.get(
-            "${NetworkApi.LIBRARY_BASE}/assets/fast-home.json?tv_refresh=$refreshKey",
+            "${NetworkApi.LIBRARY_BASE}/assets/fast-home.json",
             timeoutSeconds = 45L,
         )
-        val companies = root.optJSONObject("companies") ?: return emptyList()
+        val companies = root.optJSONObject("companies") ?: return@withLock emptyList()
         // updates.json é baixado uma única vez por loadSourceCatalogue; ele fornece tanto
         // as fontes quanto o timestamp de aprovação usado pela ordenação das Novidades.
         val feed = loadSourceCatalogue()
@@ -314,11 +329,26 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        return sortNewsEvents(enriched.filter { it.hasPlayableCatalogVideo() })
+        val sorted = sortNewsEvents(enriched.filter { it.hasPlayableCatalogVideo() })
+        libraryCache.put("home", sorted)
+        sorted
     }
 
     /** Agenda oficial separada da loja: não exige produto, preço ou configuração de venda. */
-    suspend fun loadLiveSchedule(): List<ScheduledLiveEvent> {
+    suspend fun loadLiveSchedule(): List<ScheduledLiveEvent> = scheduleMutex.withLock {
+        scheduleCache.get("live")?.let { return@withLock it }
+        loadLiveScheduleFresh().also { scheduleCache.put("live", it) }
+    }
+
+    private suspend fun optionalPublicJson(url: String): JSONObject? = try {
+        api.get(url)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun loadLiveScheduleFresh(): List<ScheduledLiveEvent> {
         val merged = linkedMapOf<String, ScheduledLiveEvent>()
 
         fun add(row: JSONObject, index: Int, source: String) {
@@ -365,22 +395,28 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             )
         }
 
+        // Faz os três downloads independentes em paralelo; aplica depois na mesma ordem de prioridade.
+        val (editorialRoot, feedRoot, stardomRoot) = coroutineScope {
+            val editorial = async { optionalPublicJson("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json") }
+            val feed = async { optionalPublicJson("${NetworkApi.LIBRARY_BASE}/updates.json") }
+            val stardom = async { optionalPublicJson("${NetworkApi.LIBRARY_BASE}/stardom.json") }
+            Triple(editorial.await(), feed.await(), stardom.await())
+        }
+
         // Programação editorial/manual mantém prioridade, mas não é a única origem do catálogo.
         try {
-            val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json?tv_refresh=${System.currentTimeMillis()}")
-            val rows = root.optJSONArray("events")
+            val rows = editorialRoot?.optJSONArray("events")
             if (rows != null) for (index in 0 until rows.length()) {
                 rows.optJSONObject(index)?.let { add(it, index, "schedule") }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // O feed central ainda poderá preencher a agenda se o arquivo de exceções estiver ausente.
         }
 
         try {
-            val root = api.get("${NetworkApi.LIBRARY_BASE}/updates.json?tv_schedule=${System.currentTimeMillis()}")
-            val rows = root.optJSONArray("events")
+            val rows = feedRoot?.optJSONArray("events")
             if (rows != null) {
                 val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
                     .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
@@ -393,7 +429,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     add(row, index, "feed")
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A falha do feed não apaga a programação carregada no arquivo principal.
@@ -403,9 +439,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         // Lemos a lista de episódios diretamente para que shows futuros sem vídeo/capa/horário
         // também façam parte da programação da TV.
         try {
-            val root = api.get("${NetworkApi.LIBRARY_BASE}/stardom.json?tv_schedule=${System.currentTimeMillis()}")
-            val rows = root.optJSONObject("catalogue")?.optJSONArray("episodes")
-                ?: root.optJSONArray("events")
+            val rows = stardomRoot?.optJSONObject("catalogue")?.optJSONArray("episodes")
+                ?: stardomRoot?.optJSONArray("events")
             if (rows != null) {
                 val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
                     .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
@@ -418,7 +453,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     add(row, index, "stardom")
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A falha do catálogo Stardom não apaga a programação já carregada das outras fontes.
@@ -441,9 +476,17 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
     /** Catálogo completo de uma empresa (ex.: "WWE"), lido em streaming e guardado em memória. */
     suspend fun loadCompany(code: String): List<LibraryEvent> {
-        val key = code.lowercase()
-        companyCache[key]?.let { return it }
-        val events = api.streamJson("${NetworkApi.LIBRARY_BASE}/$key.json?tv_refresh=${System.currentTimeMillis()}") { reader ->
+        val key = code.trim().lowercase()
+        require(key.matches(Regex("[a-z0-9_-]{2,24}"))) { "Companhia inválida." }
+        val lock = companyMutexes.getOrPut(key) { Mutex() }
+        return lock.withLock {
+            companyCache.get(key)?.let { return@withLock it }
+            loadCompanyFresh(key).also { companyCache.put(key, it) }
+        }
+    }
+
+    private suspend fun loadCompanyFresh(key: String): List<LibraryEvent> {
+        val events = api.streamJson("${NetworkApi.LIBRARY_BASE}/$key.json") { reader ->
             val results = mutableListOf<LibraryEvent>()
             reader.beginObject()
             while (reader.hasNext()) {
@@ -484,9 +527,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        val sorted = sortEvents(enriched.filter { it.hasPlayableCatalogVideo() })
-        companyCache[key] = sorted
-        return sorted
+        return sortEvents(enriched.filter { it.hasPlayableCatalogVideo() })
     }
 
     private fun sortEvents(list: List<LibraryEvent>): List<LibraryEvent> =
@@ -640,7 +681,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
     }
 
-    suspend fun loadPpvCatalog(): List<PpvProduct> {
+    suspend fun loadPpvCatalog(): List<PpvProduct> = ppvCatalogMutex.withLock {
+        ppvCatalogCache.get("ppv")?.let { return@withLock it }
+        loadPpvCatalogFresh().also { ppvCatalogCache.put("ppv", it) }
+    }
+
+    private suspend fun loadPpvCatalogFresh(): List<PpvProduct> {
         val root = api.get("${NetworkApi.PPV_API}/api/ppv/catalog")
         val rows = root.optJSONArray("products") ?: return emptyList()
         return buildList {

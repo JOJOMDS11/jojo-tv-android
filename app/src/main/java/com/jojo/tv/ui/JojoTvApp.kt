@@ -119,6 +119,8 @@ import com.jojo.tv.data.startsAtMillis
 import com.jojo.tv.data.parsePpvTimestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,6 +145,15 @@ private val Gold = Color(0xFFE9C349)
 private val CatalogCompanies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
 
 private enum class UpdatePhase { IDLE, DOWNLOADING, NEEDS_PERMISSION, INSTALLING, ERROR }
+
+/** Converte falhas operacionais em Result sem engolir o cancelamento de uma tela/atividade. */
+private suspend fun <T> safeJojoLoad(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    Result.failure(error)
+}
 
 /** Uma linha da aba AO VIVO: o PPV, se esta conta já comprou e se está realmente no ar. */
 private data class LiveEntry(val product: PpvProduct, val owned: Boolean, val onAir: Boolean)
@@ -829,53 +840,47 @@ fun JojoTvApp() {
         }
     }
 
-    fun refreshPublicContent() {
+    fun refreshPublicContent(forceRefresh: Boolean = true) {
         if (publicRefreshing) return
         scope.launch {
             publicRefreshing = true
             val problems = mutableListOf<String>()
             try {
-                repository.invalidateCaches()
+                if (forceRefresh) repository.invalidateCaches()
+                val token = deviceToken?.takeIf(String::isNotBlank)
 
-                try {
-                    val freshLibrary = repository.loadLibrary()
-                    libraryEvents.clear()
-                    libraryEvents.addAll(freshLibrary)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    problems += "novidades: ${error.message ?: "falha ao carregar"}"
+                // Inicia as quatro leituras juntas. Cada uma mantém o último snapshot em caso de falha.
+                val libraryJob = async { safeJojoLoad { repository.loadLibrary() } }
+                val scheduleJob = async { safeJojoLoad { repository.loadLiveSchedule() } }
+                val productsJob = async { safeJojoLoad { repository.loadPpvCatalog() } }
+                val accessJob = token?.let { savedToken ->
+                    async { safeJojoLoad { repository.loadMyAccess(savedToken) } }
                 }
 
-                try {
-                    val freshSchedule = repository.loadLiveSchedule()
-                    liveScheduleEvents.clear()
-                    liveScheduleEvents.addAll(freshSchedule)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    problems += "agenda: ${error.message ?: "falha ao carregar"}"
-                }
-
-                try {
-                    val freshProducts = repository.loadPpvCatalog()
-                    ppvProducts.clear()
-                    ppvProducts.addAll(freshProducts)
-                    refreshStoreBadge(freshProducts)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    problems += "loja: ${error.message ?: "falha ao carregar"}"
-                }
-
-                val token = deviceToken
-                if (!token.isNullOrBlank()) {
-                    try {
-                        val mine = enrichPurchasedProducts(repository.loadMyAccess(token))
+                libraryJob.await().fold(
+                    onSuccess = { fresh -> libraryEvents.clear(); libraryEvents.addAll(fresh) },
+                    onFailure = { problems += "novidades: ${it.message ?: "falha ao carregar"}" },
+                )
+                scheduleJob.await().fold(
+                    onSuccess = { fresh -> liveScheduleEvents.clear(); liveScheduleEvents.addAll(fresh) },
+                    onFailure = { problems += "agenda: ${it.message ?: "falha ao carregar"}" },
+                )
+                productsJob.await().fold(
+                    onSuccess = { fresh ->
+                        ppvProducts.clear()
+                        ppvProducts.addAll(fresh)
+                        refreshStoreBadge(fresh)
+                    },
+                    onFailure = { problems += "loja: ${it.message ?: "falha ao carregar"}" },
+                )
+                accessJob?.await()?.fold(
+                    onSuccess = { fresh ->
+                        val mine = enrichPurchasedProducts(fresh)
                         ownedProducts.clear()
                         ownedProducts.addAll(mine)
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        problems += "compras: ${error.message ?: "falha ao carregar"}"
-                    }
-                }
+                    },
+                    onFailure = { problems += "compras: ${it.message ?: "falha ao carregar"}" },
+                )
 
                 companyEvents = emptyList()
                 fullCatalog = emptyList()
@@ -1309,14 +1314,15 @@ fun JojoTvApp() {
         fullCatalogLoading = true
         try {
             val collected = fullCatalog.toMutableList()
-            for (code in CatalogCompanies) {
-                try {
-                    val companyRows = repository.loadCompany(code)
-                    collected += companyRows
-                    fullCatalog = collected.distinctBy { "${it.company}|${it.id}" }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) { /* uma companhia fora do ar não impede a busca nas outras */ }
+            // Três catálogos em paralelo dão resposta mais rápida sem abrir dez downloads grandes de uma vez.
+            for (batch in CatalogCompanies.chunked(3)) {
+                val results = batch.map { code ->
+                    async { code to safeJojoLoad { repository.loadCompany(code) } }
+                }.awaitAll()
+                results.forEach { (code, result) ->
+                    result.onSuccess { collected += it }
+                }
+                fullCatalog = collected.distinctBy { "${it.company}|${it.id}" }
             }
             fullCatalogDone = true
         } finally {
@@ -1332,37 +1338,46 @@ fun JojoTvApp() {
     }
 
     LaunchedEffect(Unit) {
-        try { availableUpdate = updater.check() } catch (_: Exception) { /* retry next launch */ }
-        try {
-            libraryEvents.clear()
-            libraryEvents.addAll(repository.loadLibrary())
-            val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
-            var savedEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
-            if (savedEvent == null && savedEventId.isNotBlank()) {
-                val savedCompany = tvPreferences.getString("resume_company", "").orEmpty()
-                if (savedCompany.isNotBlank()) {
-                    val companyRows = runCatching { repository.loadCompany(savedCompany) }.getOrDefault(emptyList())
-                    savedEvent = companyRows.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
-                    if (companyRows.isNotEmpty()) companyEvents = companyRows
-                }
-            }
-            continueWatchingEvent = savedEvent
-            continueWatchingPosition = if (savedEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
-        } catch (error: Exception) {
-            contentError = "Não foi possível carregar o acervo agora. ${error.message.orEmpty()}"
+        // Cada feed publica seu resultado assim que chega, sem fazer a home esperar pelo mais lento.
+        launch {
+            safeJojoLoad { updater.check() }.onSuccess { availableUpdate = it }
         }
-        try {
-            ppvProducts.clear()
-            ppvProducts.addAll(repository.loadPpvCatalog())
-            refreshStoreBadge(ppvProducts.toList())
-        } catch (error: Exception) {
-            if (contentError.isBlank()) contentError = "A loja PPV não respondeu: ${error.message.orEmpty()}"
+        launch {
+            safeJojoLoad { repository.loadLibrary() }.fold(
+                onSuccess = { freshLibrary ->
+                    libraryEvents.clear()
+                    libraryEvents.addAll(freshLibrary)
+                    val savedEventId = tvPreferences.getString("resume_event_id", "").orEmpty()
+                    var savedEvent = libraryEvents.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
+                    if (savedEvent == null && savedEventId.isNotBlank()) {
+                        val savedCompany = tvPreferences.getString("resume_company", "").orEmpty()
+                        if (savedCompany.isNotBlank()) {
+                            val companyRows = safeJojoLoad { repository.loadCompany(savedCompany) }.getOrDefault(emptyList())
+                            savedEvent = companyRows.firstOrNull { it.id == savedEventId && it.availableVideoSources().isNotEmpty() }
+                            if (companyRows.isNotEmpty()) companyEvents = companyRows
+                        }
+                    }
+                    continueWatchingEvent = savedEvent
+                    continueWatchingPosition = if (savedEvent != null) tvPreferences.getLong("resume_$savedEventId", 0L) else 0L
+                },
+                onFailure = { contentError = "Não foi possível carregar o acervo agora. ${it.message.orEmpty()}" },
+            )
         }
-        try {
-            liveScheduleEvents.clear()
-            liveScheduleEvents.addAll(repository.loadLiveSchedule())
-        } catch (error: Exception) {
-            if (contentError.isBlank()) contentError = "A agenda de eventos não respondeu: ${error.message.orEmpty()}"
+        launch {
+            safeJojoLoad { repository.loadPpvCatalog() }.fold(
+                onSuccess = {
+                    ppvProducts.clear()
+                    ppvProducts.addAll(it)
+                    refreshStoreBadge(it)
+                },
+                onFailure = { if (contentError.isBlank()) contentError = "A loja PPV não respondeu: ${it.message.orEmpty()}" },
+            )
+        }
+        launch {
+            safeJojoLoad { repository.loadLiveSchedule() }.fold(
+                onSuccess = { liveScheduleEvents.clear(); liveScheduleEvents.addAll(it) },
+                onFailure = { if (contentError.isBlank()) contentError = "A agenda de eventos não respondeu: ${it.message.orEmpty()}" },
+            )
         }
         if (deviceToken.isNullOrBlank()) startPairing()
     }
@@ -1370,7 +1385,7 @@ fun JojoTvApp() {
     LaunchedEffect(Unit) {
         while (true) {
             delay(5 * 60 * 1000L)
-            refreshPublicContent()
+            refreshPublicContent(forceRefresh = false)
         }
     }
 
@@ -1725,7 +1740,7 @@ fun JojoTvApp() {
                     onContinue = { destination = Destination.HOME },
                 )
                 Destination.HOME -> HomeScreen(
-                    events = libraryEvents,
+                    events = libraryEvents.toList(),
                     continueWatchingEvent = continueWatchingEvent,
                     continueWatchingPosition = continueWatchingPosition,
                     onContinueWatching = { event -> playEvent(event) },
@@ -1747,14 +1762,14 @@ fun JojoTvApp() {
                     },
                 )
                 Destination.NEWS -> NewsScreen(
-                    events = libraryEvents,
+                    events = libraryEvents.toList(),
                     scheduleEvents = liveScheduleEvents,
                     nowMillis = nowMillis,
                     refreshing = publicRefreshing,
                     refreshMessage = contentError,
                     catalogRevision = catalogRevision,
                     withCard = ::eventWithPpvCard,
-                    onRefresh = ::refreshPublicContent,
+                    onRefresh = { refreshPublicContent() },
                     onOpen = { selectedEvent = it },
                     onOpenSchedule = { selectedScheduleEvent = it },
                     onPlayFight = ::requestFightSources,
@@ -1765,7 +1780,7 @@ fun JojoTvApp() {
                     onOpenLegendaryEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                 )
                 Destination.LIBRARY -> LibraryScreen(
-                    allEvents = libraryEvents,
+                    allEvents = libraryEvents.toList(),
                     companyEvents = companyEvents,
                     loading = companyLoading,
                     selectedCompany = selectedCompany,
@@ -1807,7 +1822,7 @@ fun JojoTvApp() {
                     onPlay = ::playOwnedProduct,
                     onBuy = { selectedProduct = productWithCover(it) },
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
-                    onRefresh = ::refreshPublicContent,
+                    onRefresh = { refreshPublicContent() },
                     onOpenWatch = { destination = Destination.WATCH },
                     onOpenSchedule = { selectedScheduleEvent = it },
                 )
@@ -2340,10 +2355,16 @@ private fun HomeScreen(
     onShowStore: () -> Unit,
     onOpenCompany: (String) -> Unit,
 ) {
-    val playableWithArtwork = events.filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
-    val featured = playableWithArtwork.maxByOrNull { it.date }
-    val latestPpv = playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
-    val latestNews = playableWithArtwork.sortedByDescending { it.addedAtMillis }.take(15)
+    val playableWithArtwork = remember(events) {
+        events.filter { it.thumbnail.isNotBlank() && it.availableVideoSources().isNotEmpty() }
+    }
+    val featured = remember(playableWithArtwork) { playableWithArtwork.maxByOrNull { it.date } }
+    val latestPpv = remember(playableWithArtwork) {
+        playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
+    }
+    val latestNews = remember(playableWithArtwork) {
+        playableWithArtwork.sortedByDescending { it.addedAtMillis }.take(15)
+    }
     LazyColumn(contentPadding = PaddingValues(start = 42.dp, end = 42.dp, top = 22.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
         item { HeroBanner(featured, onPlay, onOpenEvent) }
         if (error.isNotBlank()) item { StatusLine(error) }
@@ -2387,7 +2408,7 @@ private fun HomeScreen(
                 val allCompanies = listOf("WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM")
                 val orderedCompanies = allCompanies.sortedWith(compareByDescending<String> { it in favoriteCompanies }.thenBy { allCompanies.indexOf(it) })
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(orderedCompanies) { company ->
+                    items(orderedCompanies, key = { it }) { company ->
                         val cover = events.firstOrNull { it.company.equals(company, true) && it.thumbnail.isNotBlank() }?.thumbnail
                             ?: companyFallbackArtwork(company)
                         CompanyImageCard(company, cover, company in favoriteCompanies, Modifier.width(190.dp)) { onOpenCompany(company) }
@@ -3718,7 +3739,8 @@ private fun LibraryScreen(
     val query = searchQuery.trim()
     val searching = query.isNotEmpty()
     val globalSearch = selectedCompany == "TODAS" && query.length >= 2
-    val base = remember(selectedCompany, companyEvents, allEvents.size, globalSearch, searchPool) {
+    // A lista inteira é dependência: um refresh pode trocar eventos mantendo exatamente o mesmo tamanho.
+    val base = remember(selectedCompany, companyEvents, allEvents, globalSearch, searchPool) {
         val rows = when {
             selectedCompany == "OUTRAS" -> (allEvents + searchPool + companyEvents)
                 .distinctBy { "${it.company}|${it.id}" }
@@ -3750,7 +3772,11 @@ private fun LibraryScreen(
     // lista aninhada espremida no fim da tela e o D-pad não conseguia descer até eles.
     val listState = rememberLazyListState()
     val hasBrandBlock = selectedCompany != "TODAS" && (brands.isNotEmpty() || !loading)
-    val yearsIndex = if (years.isNotEmpty()) 3 + (if (hasBrandBlock) 1 else 0) else 0
+    // Índice real do bloco de anos: cabeçalho + continuar (quando existe) + busca + empresas + brands.
+    val hasContinueBlock = continueWatchingEvent != null && continueWatchingPosition > 0L
+    val yearsIndex = if (years.isNotEmpty()) {
+        3 + (if (hasContinueBlock) 1 else 0) + (if (hasBrandBlock) 1 else 0)
+    } else 0
     var firstFilterRun by remember { mutableStateOf(true) }
     LaunchedEffect(selectedYear, selectedBrand, onlyPpv) {
         if (firstFilterRun) { firstFilterRun = false; return@LaunchedEffect }
@@ -3812,7 +3838,7 @@ private fun LibraryScreen(
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(companies) { company ->
+                items(companies, key = { it }) { company ->
                     val label = when (company) { "LUCHA" -> "LUCHA UNDERGROUND"; "OUTRAS" -> "OUTRAS COMPANHIAS"; else -> company }
                     FocusAction(label, selected = selectedCompany == company, compact = true) { onCompany(company) }
                 }
@@ -3842,7 +3868,7 @@ private fun LibraryScreen(
         if (years.isNotEmpty()) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf(0) + years) { year ->
+                    items(listOf(0) + years, key = { it.toString() }) { year ->
                         FocusAction(if (year == 0) "TODOS OS ANOS" else year.toString(), selected = selectedYear == year, compact = true) { onYear(year) }
                     }
                 }
@@ -5378,7 +5404,7 @@ private fun ProductDetail(
 @Composable
 private fun EventRail(events: List<LibraryEvent>, onOpen: (LibraryEvent) -> Unit) {
     if (events.isEmpty()) EmptyRail("Carregando o acervo…") else LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        items(events, key = { it.id }) { EventCard(it, Modifier.width(250.dp), onOpen) }
+        items(events, key = { "${it.company.lowercase(Locale.ROOT)}:${it.id}" }) { EventCard(it, Modifier.width(250.dp), onOpen) }
     }
 }
 
