@@ -32,6 +32,8 @@ class NetworkApi {
     ): JSONObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
             .header("Accept", "application/json")
+            // Revalida dados públicos sem proibir o armazenamento pelo CDN.
+            .header("Cache-Control", "no-cache")
         // Dados autenticados nunca podem ser armazenados por caches compartilhados.
         // Leituras públicas deixam a política de cache do CDN/servidor prevalecer.
         if (!bearer.isNullOrBlank()) {
@@ -58,6 +60,7 @@ class NetworkApi {
         // Os JSONs públicos e imutáveis por versão podem aproveitar o cache do CDN.
         val request = Request.Builder().url(url).get()
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
             .build()
         streamClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw ApiException(response.code, "Erro HTTP ${response.code}")
