@@ -2247,14 +2247,17 @@ fun PlayerScreen(
                     .background(Color(0xF2080812), RoundedCornerShape(14.dp)).padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
-        if (hintVisible || pointerMode || bilibiliNavMode || okRuNavMode) {
+        if (hintVisible || pointerMode || bilibiliNavMode || okRuNavMode || webNavMode) {
             androidx.tv.material3.Text(
                 when {
+                    webNavMode && isOkRu -> "NAVEGAÇÃO OK.RU · SETAS escolhem controles/qualidade · OK confirma · AZUL fecha"
+                    webNavMode && isBilibili -> "NAVEGAÇÃO BILIBILI · SETAS escolhem controles · OK confirma · AZUL fecha"
+                    webNavMode -> "NAVEGAÇÃO ATIVA · SETAS escolhem controles · OK confirma · AZUL fecha"
                     pointerMode && isBilibili -> "NAVEGAÇÃO BILIBILI · SETAS escolhem controles · OK confirma · AZUL desliga"
                     pointerMode && isOkRu -> "NAVEGAÇÃO OK.RU · SETAS escolhem qualidade/controles · OK confirma · AZUL desliga"
                     pointerMode -> if (autoplayNeedsClick) "AUTOPLAY PRECISA DE UM CLIQUE · MOUSE ATIVO · SETAS ATÉ PLAY · OK CLICA" else "NAVEGAÇÃO ATIVA · SETAS escolhem controles · OK confirma · AZUL desliga"
                     bilibiliNavMode -> "BILIBILI · ↑/↓ troca controle · ←/→ busca na barra · OK ativa · AZUL fecha"
-                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL liga MOUSE para fechar X"
+                    isBilibili -> "BILIBILI · ←/→ busca 10s · OK pausa/continua · AZUL navega pelos controles"
                     okRuNavMode -> "OK.RU · ↑ ↓ ← → navegam · OK seleciona · VOLTAR ou AZUL sai"
                     overlaysVisible && isOkRu -> "OK.RU · AZUL ativa navegação · setas escolhem qualidade/controles · OK confirma"
                     overlaysVisible -> "Se o provedor bloquear autoplay: OK inicia · AZUL navega pelos controles"
