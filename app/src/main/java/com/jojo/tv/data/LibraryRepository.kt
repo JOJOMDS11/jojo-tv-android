@@ -662,6 +662,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         eventStartsAt = eventStartsAt(row),
                         eventEndsAt = eventEndsAt(row),
                         liveNow = serverSaysLive(row),
+                        billingType = row.optString("billing_type"),
+                        eventType = row.optString("event_type"),
+                        eventKind = row.optString("event_kind"),
+                        featured = row.optBoolean("featured"),
+                        archivedAt = row.optString("archived_at"),
+                        watchEndedAt = row.optString("watch_ended_at"),
+                        accessCloseAt = row.optString("access_close_at"),
                     )
                 )
             }
@@ -690,6 +697,13 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                         eventStartsAt = eventStartsAt(row),
                         eventEndsAt = eventEndsAt(row),
                         liveNow = serverSaysLive(row),
+                        billingType = row.optString("billing_type"),
+                        eventType = row.optString("event_type"),
+                        eventKind = row.optString("event_kind"),
+                        featured = row.optBoolean("featured"),
+                        archivedAt = row.optString("archived_at"),
+                        watchEndedAt = row.optString("watch_ended_at"),
+                        accessCloseAt = row.optString("access_close_at"),
                     )
                 )
             }
