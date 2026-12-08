@@ -3823,6 +3823,7 @@ private fun PpvProduct.storeCategory(): String {
 }
 
 private fun PpvProduct.isArchivedOffer(nowMillis: Long): Boolean {
+    if (eventId.isBlank()) return false
     fun hasValue(value: String) = value.isNotBlank() && !value.equals("null", ignoreCase = true)
     if (hasValue(archivedAt) || hasValue(watchEndedAt)) return true
     val close = parsePpvTimestamp(accessCloseAt) ?: return false
@@ -3956,7 +3957,11 @@ private fun StoreScreen(
                             nearest,
                             isOwned(nearest),
                             onOpen,
-                            if (nearest.featured && featured == null) "★ EM DESTAQUE · PRÓXIMO EVENTO" else "PRÓXIMO EVENTO",
+                            when {
+                                nearest.eventDayKey().isBlank() -> "OFERTA DISPONÍVEL"
+                                nearest.featured && featured == null -> "★ EM DESTAQUE · PRÓXIMO EVENTO"
+                                else -> "PRÓXIMO EVENTO"
+                            },
                         )
                     }
                 }
