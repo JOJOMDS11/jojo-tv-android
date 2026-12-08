@@ -2965,6 +2965,7 @@ private fun LegendaryScreen(
                 FocusAction("ATUALIZAR · OUTRAS 5", primary = true, compact = true, onClick = {
                     shuffleKey += 1
                     pageIndex = 0
+                    onRefresh()
                 })
                 when (picker) {
                     "company" -> FilterPickerDialog("COMPANHIA", companyOptions, selectedCompany, { selectedCompany = it; picker = "" }, { picker = "" })
