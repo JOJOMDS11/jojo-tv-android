@@ -61,6 +61,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -382,6 +384,7 @@ fun JojoTvApp() {
     val tvPreferences = remember(context) { context.getSharedPreferences("jojo_tv_preferences", Context.MODE_PRIVATE) }
     val activityRepository = remember(context) { MemberActivityRepository(context) }
     val scope = rememberCoroutineScope()
+    val screenStateHolder = rememberSaveableStateHolder()
 
     var deviceToken by remember { mutableStateOf(vault.read()) }
     val memberNamespace = if (deviceToken.isNullOrBlank()) "legacy" else activityRepository.namespaceFor(deviceToken!!)
@@ -390,6 +393,7 @@ fun JojoTvApp() {
         if (memberNamespace == "legacy") legacyLegendarySeen else LegendarySeenStore(context, memberNamespace)
     }
     var destination by remember { mutableStateOf(if (deviceToken.isNullOrBlank()) Destination.PAIR else Destination.HOME) }
+    var playbackReturnDestination by remember { mutableStateOf(Destination.HOME) }
     val libraryEvents = remember { mutableStateListOf<LibraryEvent>() }
     val liveScheduleEvents = remember { mutableStateListOf<ScheduledLiveEvent>() }
     val ppvProducts = remember { mutableStateListOf<PpvProduct>() }
@@ -961,6 +965,7 @@ fun JojoTvApp() {
         tvPreferences.edit().putString("resume_company", event.company.lowercase()).apply()
         continueWatchingEvent = event
         continueWatchingPosition = savedPosition
+        playbackReturnDestination = if (destination == Destination.POST_PLAYBACK) playbackReturnDestination else destination
         playbackGrant = PlaybackGrant(
             title = playbackTitle,
             type = chosen.playbackType,
@@ -1279,6 +1284,7 @@ fun JojoTvApp() {
                         runCatching { repository.closePlayback(grant.sessionToken, token) }
                         throw storageError
                     }
+                    playbackReturnDestination = if (destination == Destination.POST_PLAYBACK) playbackReturnDestination else destination
                     playbackGrant = grant
                     busyMessage = ""
                 } catch (error: Exception) {
@@ -1591,7 +1597,7 @@ fun JojoTvApp() {
         postPlaybackEvent = null
         postPlaybackGrant = null
         postPlaybackMessage = ""
-        destination = Destination.HOME
+        destination = playbackReturnDestination
     }
 
     BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
@@ -1689,6 +1695,7 @@ fun JojoTvApp() {
                     else { destination = Destination.PAIR; if (pairing == null) startPairing() }
                 },
             )
+            screenStateHolder.SaveableStateProvider(destination.name) {
             when (destination) {
                 Destination.PAIR -> PairingScreen(
                     pairing = pairing,
@@ -1871,7 +1878,7 @@ fun JojoTvApp() {
                         if (event != null && event.availableVideoSources().isNotEmpty()) {
                             postPlaybackEvent = null
                             postPlaybackGrant = null
-                            destination = Destination.HOME
+                            destination = playbackReturnDestination
                             playEvent(event)
                         }
                     },
@@ -1879,7 +1886,7 @@ fun JojoTvApp() {
                         postPlaybackEvent = null
                         postPlaybackGrant = null
                         postPlaybackMessage = ""
-                        destination = Destination.HOME
+                        destination = playbackReturnDestination
                     },
                 )
                 Destination.PREFERENCES -> TvPreferencesScreen(
@@ -1887,6 +1894,7 @@ fun JojoTvApp() {
                     onToggleFavorite = ::toggleFavoriteCompany,
                     onBack = { destination = Destination.ACCOUNT },
                 )
+            }
             }
         }
 
@@ -2395,7 +2403,7 @@ private fun NewsScreen(
             .sortedWith(compareByDescending<LegendaryMatch> { it.addedAtMillis }.thenByDescending { it.date })
     }
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
-    var contentType by remember { mutableStateOf(0) }
+    var contentType by rememberSaveable { mutableStateOf(0) }
     val recentEvents = remember(events.size, catalogRevision) {
         events.asSequence()
             .filter(::isDisplayableEventTitle)
@@ -2675,16 +2683,16 @@ private fun LegendaryScreen(
     onOpenEvent: (LibraryEvent) -> Unit,
     onPlayShow: (LibraryEvent) -> Unit,
 ) {
-    var selectedCompany by remember { mutableStateOf("TODAS") }
-    var selectedBrand by remember { mutableStateOf("TODAS") }
-    var selectedYear by remember { mutableStateOf(0) }
-    var selectedVideoType by remember { mutableStateOf("TODAS") }
-    var onlyIndividualMatches by remember { mutableStateOf(false) }
-    var searchDraft by remember { mutableStateOf("") }
-    var appliedSearch by remember { mutableStateOf("") }
-    var pageIndex by remember { mutableStateOf(0) }
-    var picker by remember { mutableStateOf("") }
-    var shuffleKey by remember { mutableStateOf(0) }
+    var selectedCompany by rememberSaveable { mutableStateOf("TODAS") }
+    var selectedBrand by rememberSaveable { mutableStateOf("TODAS") }
+    var selectedYear by rememberSaveable { mutableStateOf(0) }
+    var selectedVideoType by rememberSaveable { mutableStateOf("TODAS") }
+    var onlyIndividualMatches by rememberSaveable { mutableStateOf(false) }
+    var searchDraft by rememberSaveable { mutableStateOf("") }
+    var appliedSearch by rememberSaveable { mutableStateOf("") }
+    var pageIndex by rememberSaveable { mutableStateOf(0) }
+    var picker by rememberSaveable { mutableStateOf("") }
+    var shuffleKey by rememberSaveable { mutableStateOf(0) }
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
@@ -3625,7 +3633,7 @@ private fun LibraryScreen(
 ) {
     // Mesma barra do site; "OUTRAS" reúne as companhias com poucos eventos vinculados.
     val companies = listOf("TODAS", "WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM", "OUTRAS")
-    var showFights by remember { mutableStateOf(false) }
+    var showFights by rememberSaveable { mutableStateOf(false) }
     val query = searchQuery.trim()
     val searching = query.isNotEmpty()
     val globalSearch = selectedCompany == "TODAS" && query.length >= 2
@@ -3805,36 +3813,174 @@ private fun LibraryScreen(
     }
 }
 
+private fun PpvProduct.storeCategory(): String {
+    if (billingType.equals("subscription", ignoreCase = true)) return "subscription"
+    val explicit = eventType.ifBlank { eventKind }.trim().lowercase(Locale.ROOT)
+    val text = "$title $description".lowercase(Locale.ROOT)
+    val isPpv = explicit in setOf("ppv", "ple", "premium_live_event", "premium live event") ||
+        Regex("""\b(ppv|pay per view|premium live event|ple)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+    return if (isPpv) "ppv" else "weekly"
+}
+
+private fun PpvProduct.isArchivedOffer(nowMillis: Long): Boolean {
+    if (eventId.isBlank()) return false
+    fun hasValue(value: String) = value.isNotBlank() && !value.equals("null", ignoreCase = true)
+    if (hasValue(archivedAt) || hasValue(watchEndedAt)) return true
+    val close = parsePpvTimestamp(accessCloseAt) ?: return false
+    return close <= nowMillis
+}
+
+private fun PpvProduct.storeOrderTimestamp(): Long {
+    parsePpvTimestamp(eventStartsAt.ifBlank { eventDate })?.let { return it }
+    val day = eventDayKey()
+    return if (day.isBlank()) Long.MAX_VALUE
+    else runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(day)?.time ?: Long.MAX_VALUE }
+        .getOrDefault(Long.MAX_VALUE)
+}
+
+private fun PpvProduct.storeStableKey(): String =
+    id.ifBlank { eventId }.ifBlank { "$company|$title|$eventDate" }
+
 @Composable
-private fun StoreScreen(products: List<PpvProduct>, ownedProducts: List<PpvProduct>, connected: Boolean, onOpen: (PpvProduct) -> Unit, onOpenStoreQr: () -> Unit) {
+private fun StoreScreen(
+    products: List<PpvProduct>,
+    ownedProducts: List<PpvProduct>,
+    connected: Boolean,
+    onOpen: (PpvProduct) -> Unit,
+    onOpenStoreQr: () -> Unit,
+) {
+    var categoryFilter by rememberSaveable { mutableStateOf("all") }
     val now = System.currentTimeMillis()
     val todayKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date()) }
+    val listState = rememberLazyListState()
     fun isOwned(product: PpvProduct) =
         ownedProducts.any { it.id == product.id || (product.eventId.isNotBlank() && it.eventId == product.eventId) }
-    // O próximo PPV (ainda não comprado, se houver) ganha um destaque grande no topo; antes ficava no fim da lista.
-    val upcoming = products
-        .filter { product -> !product.hasEndedAt(now) && product.eventDayKey().let { it.isNotBlank() && it >= todayKey } }
-        .sortedBy { it.eventDayKey() }
-    val featured = upcoming.firstOrNull { !isOwned(it) } ?: upcoming.firstOrNull()
-    val ordered = (upcoming + products.filterNot { product -> upcoming.any { it.id == product.id } })
-        .filter { it.id != featured?.id }
-    Column(Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+
+    val activeProducts = remember(products, now) { products.filterNot { it.isArchivedOffer(now) } }
+    val visibleProducts = remember(activeProducts, categoryFilter) {
+        activeProducts.filter { product ->
+            when (categoryFilter) {
+                "ppv" -> product.storeCategory() == "ppv"
+                "weekly" -> product.storeCategory() == "weekly"
+                "free" -> product.priceCents <= 0L
+                "subscription" -> product.storeCategory() == "subscription"
+                else -> true
+            }
+        }
+    }
+    val orderedProducts = remember(visibleProducts, now, todayKey) {
+        val upcoming = visibleProducts.filter {
+            it.eventDayKey().isNotBlank() && it.eventDayKey() >= todayKey
+        }.sortedWith(compareBy<PpvProduct> { it.storeOrderTimestamp() }
+            .thenByDescending { it.featured }
+            .thenBy { it.title.lowercase(Locale.ROOT) })
+        val past = visibleProducts.filter {
+            it.eventDayKey().isNotBlank() && it.eventDayKey() < todayKey
+        }.sortedWith(compareByDescending<PpvProduct> { it.storeOrderTimestamp() }
+            .thenByDescending { it.featured }
+            .thenBy { it.title.lowercase(Locale.ROOT) })
+        val undated = visibleProducts.filter { it.eventDayKey().isBlank() }
+            .sortedWith(compareByDescending<PpvProduct> { it.featured }.thenBy { it.title.lowercase(Locale.ROOT) })
+        upcoming + past + undated
+    }
+    val nearest = orderedProducts.firstOrNull()
+    val featured = orderedProducts.firstOrNull {
+        it.featured && it.storeStableKey() != nearest?.storeStableKey()
+    }
+    val reservedKeys = setOfNotNull(nearest?.storeStableKey(), featured?.storeStableKey())
+    val remaining = orderedProducts.filterNot { it.storeStableKey() in reservedKeys }
+    val categories = listOf(
+        Triple("all", "Todas", activeProducts.size),
+        Triple("ppv", "PPVs", activeProducts.count { it.storeCategory() == "ppv" }),
+        Triple("weekly", "Semanais", activeProducts.count { it.storeCategory() == "weekly" }),
+        Triple("free", "Grátis", activeProducts.count { it.priceCents <= 0L }),
+        Triple("subscription", "Assinaturas", activeProducts.count { it.storeCategory() == "subscription" }),
+    )
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 androidx.tv.material3.Text("LOJA JOJO PPV", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text(if (connected) "Escolha um evento e conclua a compra pelo celular." else "Conecte sua conta para vincular as compras à JOJO Library.", color = Muted, fontSize = 16.sp)
+                androidx.tv.material3.Text(
+                    if (connected) "Escolha um evento e conclua a compra pelo celular."
+                    else "Conecte sua conta para vincular as compras à JOJO Library.",
+                    color = Muted,
+                    fontSize = 15.sp,
+                )
             }
             FocusAction("ABRIR LOJA NO CELULAR", primary = true, onClick = onOpenStoreQr)
         }
-        if (products.isEmpty()) EmptyRail("Nenhuma oferta foi retornada pela JOJOVendas.")
-        else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(15.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
-            if (featured != null) item { FeaturedPpv(featured, isOwned(featured), onOpen) }
-            if (ordered.isNotEmpty()) {
-                if (featured != null) item { androidx.tv.material3.Text("TODAS AS OFERTAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
-                items(ordered.chunked(3)) { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        row.forEach { product -> ProductCard(product, Modifier.weight(1f), owned = isOwned(product), onClick = onOpen) }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.tv.material3.Text(
+                if (categoryFilter == "all") "${activeProducts.size} oferta(s) disponível(is)"
+                else "${visibleProducts.size} de ${activeProducts.size} oferta(s)",
+                color = Cyan,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(categories, key = { it.first }) { (key, label, count) ->
+                FocusAction(
+                    "$label ($count)",
+                    selected = categoryFilter == key,
+                    compact = true,
+                    onClick = { categoryFilter = key },
+                )
+            }
+        }
+        if (activeProducts.isEmpty()) {
+            EmptyRail("Nenhuma oferta foi retornada pela JOJOVendas.")
+        } else if (visibleProducts.isEmpty()) {
+            EmptyRail(
+                when (categoryFilter) {
+                    "free" -> "Nenhuma oferta gratuita disponível no momento."
+                    "subscription" -> "Nenhum plano de assinatura publicado no momento."
+                    "ppv" -> "Nenhum PPV disponível no momento."
+                    "weekly" -> "Nenhum show semanal disponível no momento."
+                    else -> "Ainda não há eventos ou assinaturas publicados."
+                }
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(15.dp),
+                contentPadding = PaddingValues(bottom = 36.dp),
+            ) {
+                if (nearest != null) {
+                    item(key = "store-nearest-${nearest.storeStableKey()}") {
+                        FeaturedPpv(
+                            nearest,
+                            isOwned(nearest),
+                            onOpen,
+                            when {
+                                nearest.eventDayKey().isBlank() -> "OFERTA DISPONÍVEL"
+                                nearest.featured && featured == null -> "★ EM DESTAQUE · PRÓXIMO EVENTO"
+                                else -> "PRÓXIMO EVENTO"
+                            },
+                        )
+                    }
+                }
+                if (featured != null) {
+                    item(key = "store-featured-${featured.storeStableKey()}") {
+                        FeaturedPpv(featured, isOwned(featured), onOpen, "★ EM DESTAQUE")
+                    }
+                }
+                if (remaining.isNotEmpty()) {
+                    item {
+                        androidx.tv.material3.Text("TODAS AS OFERTAS", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    }
+                    items(remaining.chunked(3), key = { row -> row.joinToString("|") { it.storeStableKey() } }) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                            row.forEach { product ->
+                                ProductCard(product, Modifier.weight(1f), owned = isOwned(product), onClick = onOpen)
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
                     }
                 }
             }
@@ -3843,7 +3989,7 @@ private fun StoreScreen(products: List<PpvProduct>, ownedProducts: List<PpvProdu
 }
 
 @Composable
-private fun FeaturedPpv(product: PpvProduct, owned: Boolean, onOpen: (PpvProduct) -> Unit) {
+private fun FeaturedPpv(product: PpvProduct, owned: Boolean, onOpen: (PpvProduct) -> Unit, highlightLabel: String) {
     val schedule = remember(product.eventDate, product.eventTime) { formatEventSchedule(product.eventDate, product.eventTime, System.currentTimeMillis()) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
@@ -3854,7 +4000,7 @@ private fun FeaturedPpv(product: PpvProduct, owned: Boolean, onOpen: (PpvProduct
     ) {
         RemoteCover(product.posterUrl, "Pôster de ${product.title}", Modifier.width(300.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), product.company)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Tag("★ EM DESTAQUE · PRÓXIMO PPV", Gold)
+            Tag(highlightLabel, if (highlightLabel.contains("DESTAQUE")) Gold else Cyan)
             androidx.tv.material3.Text(product.title, color = White, fontSize = 28.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
             androidx.tv.material3.Text(
                 "${product.company} · ${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()} · ${schedule.countdown}",
