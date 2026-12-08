@@ -1944,7 +1944,7 @@ fun PlayerScreen(
                         it.useController = !jojoControlsEnabled
                     },
                 )
-                if (nativeBarVisible || !nativeIsPlaying) {
+                if (jojoControlsEnabled && (nativeBarVisible || !nativeIsPlaying)) {
                     androidx.tv.material3.Text(
                         grant.title,
                         color = Color.White, fontSize = 20.sp, maxLines = 1,
