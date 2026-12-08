@@ -900,7 +900,7 @@ fun JojoTvApp() {
         val active = playbackGrant ?: return
         if (active.eventId.startsWith("player-test-")) {
             closeCurrentPlayback()
-            destination = playbackReturnDestination
+            destination = Destination.ACCOUNT
             return
         }
         postPlaybackGrant = active
@@ -3818,12 +3818,13 @@ private fun PpvProduct.storeCategory(): String {
     val explicit = eventType.ifBlank { eventKind }.trim().lowercase(Locale.ROOT)
     val text = "$title $description".lowercase(Locale.ROOT)
     val isPpv = explicit in setOf("ppv", "ple", "premium_live_event", "premium live event") ||
-        Regex("""\\b(ppv|pay per view|premium live event|ple)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        Regex("""\b(ppv|pay per view|premium live event|ple)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
     return if (isPpv) "ppv" else "weekly"
 }
 
 private fun PpvProduct.isArchivedOffer(nowMillis: Long): Boolean {
-    if (archivedAt.isNotBlank() || watchEndedAt.isNotBlank()) return true
+    fun hasValue(value: String) = value.isNotBlank() && !value.equals("null", ignoreCase = true)
+    if (hasValue(archivedAt) || hasValue(watchEndedAt)) return true
     val close = parsePpvTimestamp(accessCloseAt) ?: return false
     return close <= nowMillis
 }
@@ -3866,21 +3867,20 @@ private fun StoreScreen(
             }
         }
     }
-    val orderedProducts = remember(visibleProducts, now) {
-        visibleProducts.sortedWith(
-            compareBy<PpvProduct> {
-                val stamp = it.storeOrderTimestamp()
-                when {
-                    stamp == Long.MAX_VALUE -> 2
-                    stamp >= now -> 0
-                    else -> 1
-                }
-            }.thenBy {
-                val stamp = it.storeOrderTimestamp()
-                if (stamp < now) -stamp else stamp
-            }.thenByDescending { it.featured }
-                .thenBy { it.title.lowercase(Locale.ROOT) }
-        )
+    val orderedProducts = remember(visibleProducts, now, todayKey) {
+        val upcoming = visibleProducts.filter {
+            it.eventDayKey().isNotBlank() && it.eventDayKey() >= todayKey
+        }.sortedWith(compareBy<PpvProduct> { it.storeOrderTimestamp() }
+            .thenByDescending { it.featured }
+            .thenBy { it.title.lowercase(Locale.ROOT) })
+        val past = visibleProducts.filter {
+            it.eventDayKey().isNotBlank() && it.eventDayKey() < todayKey
+        }.sortedWith(compareByDescending<PpvProduct> { it.storeOrderTimestamp() }
+            .thenByDescending { it.featured }
+            .thenBy { it.title.lowercase(Locale.ROOT) })
+        val undated = visibleProducts.filter { it.eventDayKey().isBlank() }
+            .sortedWith(compareByDescending<PpvProduct> { it.featured }.thenBy { it.title.lowercase(Locale.ROOT) })
+        upcoming + past + undated
     }
     val nearest = orderedProducts.firstOrNull()
     val featured = orderedProducts.firstOrNull {
