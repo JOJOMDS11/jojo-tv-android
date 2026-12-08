@@ -1510,9 +1510,13 @@ fun JojoTvApp() {
             try {
                 val loadedLight = repository.loadLegendaryWithIndividual(lightToken)
                 individualMatches = loadedLight.second
-                individualMatchesError = if (repository.individualMatchesEndpointMissing) {
-                    "A TV já está pronta para exibir lutas individuais, mas falta publicar no backend a rota autenticada /api/tv/matches com os registros aprovados na Oracle."
-                } else ""
+                individualMatchesError = when {
+                    repository.individualMatchesEndpointMissing ->
+                        "A rota autenticada /api/tv/matches ainda não está instalada no backend."
+                    repository.individualMatchesFeedError.isNotBlank() ->
+                        repository.individualMatchesFeedError
+                    else -> ""
+                }
                 legendaryMatches = loadedLight.first.sortedWith(
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
                         .thenByDescending { it.date }
@@ -1541,9 +1545,13 @@ fun JojoTvApp() {
         try {
             val loadedAll = repository.loadLegendaryWithIndividual(token)
             individualMatches = loadedAll.second
-            individualMatchesError = if (repository.individualMatchesEndpointMissing) {
-                "A TV já está pronta para exibir lutas individuais, mas falta publicar no backend a rota autenticada /api/tv/matches com os registros aprovados na Oracle."
-            } else ""
+            individualMatchesError = when {
+                repository.individualMatchesEndpointMissing ->
+                    "A rota autenticada /api/tv/matches ainda não está instalada no backend."
+                repository.individualMatchesFeedError.isNotBlank() ->
+                    repository.individualMatchesFeedError
+                else -> ""
+            }
             val rows = loadedAll.first
                 .sortedWith(
                     compareByDescending<LegendaryMatch> { it.stars ?: it.cage ?: 0.0 }
@@ -1552,6 +1560,7 @@ fun JojoTvApp() {
                 ).let(legendarySeen::stamp)
             legendaryMatches = rows
             legendaryEvents = emptyMap()
+            legendaryError = repository.legendaryFeedError
             if (individualMatchesError.isNotBlank()) legendaryError = individualMatchesError
 
             val resolved = linkedMapOf<String, LibraryEvent>()
@@ -1863,6 +1872,9 @@ fun JojoTvApp() {
                     events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values)
                         .distinctBy { "${it.company}|${it.id}" }
                         .map(::eventWithPpvCard),
+                    legendaryMatches = legendaryMatches,
+                    legendaryEvents = legendaryEvents,
+                    individualMatches = individualMatches,
                     connected = !deviceToken.isNullOrBlank(),
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
@@ -4256,6 +4268,9 @@ private fun StoreQrDialog(url: String, onDismiss: () -> Unit) {
 private fun WatchScreen(
     products: List<PpvProduct>,
     events: List<LibraryEvent>,
+    legendaryMatches: List<LegendaryMatch>,
+    legendaryEvents: Map<String, LibraryEvent>,
+    individualMatches: List<Match>,
     connected: Boolean,
     nowMillis: Long,
     busyMessage: String,
@@ -4267,19 +4282,65 @@ private fun WatchScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var shuffleKey by rememberSaveable { mutableStateOf(0) }
     var lastFeaturedSelection by rememberSaveable { mutableStateOf("") }
-    val featured = remember(products, events, query, shuffleKey) {
+    val featured = remember(
+        products, events, query, shuffleKey, legendaryMatches, legendaryEvents, individualMatches,
+    ) {
         val tokens = normalizeSearch(query).split(' ').filter(String::isNotBlank)
         products.mapNotNull { product ->
             val event = findLinkedPpvEvent(product, events)
             val card = product.fightCard + event?.fightCard.orEmpty()
-            val bestWon = card.mapNotNull { it.stars }.maxOrNull()
-            val bestCage = card.mapNotNull { it.cage }.maxOrNull()
+            val productDay = product.eventDate.take(10).ifBlank { product.eventStartsAt.take(10) }
+            val targetEventIds = listOf(product.eventId, event?.id.orEmpty()).filter(String::isNotBlank)
+
+            fun belongsToProductEvent(
+                matchEventId: String,
+                company: String,
+                date: String,
+                eventTitle: String,
+                allowCompanyDateFallback: Boolean = false,
+            ): Boolean {
+                val rawId = matchEventId.trim()
+                val shortId = rawId.substringAfter('|', rawId)
+                if (targetEventIds.any { it.equals(rawId, true) || it.equals(shortId, true) }) return true
+                if (!company.equals(product.company, true)) return false
+                if (productDay.isBlank() || date.take(10) != productDay) return false
+                if (allowCompanyDateFallback) return true
+                val wantedTitle = normalizeArtworkTitle(product.title)
+                val actualTitle = normalizeArtworkTitle(eventTitle)
+                return wantedTitle.isNotBlank() && actualTitle.isNotBlank() &&
+                    (wantedTitle == actualTitle || wantedTitle.contains(actualTitle) || actualTitle.contains(wantedTitle))
+            }
+
+            // A curadoria Oracle e a rota /api/tv/matches são feeds separados.
+            // Liga ambos ao PPV; antes, a tela só olhava o fightCard embutido no evento.
+            val linkedRatedMatches = legendaryMatches.filter { match ->
+                belongsToProductEvent(match.eventId, match.company, match.date, match.title) ||
+                    (event != null && legendaryEvents[match.id]?.id?.equals(event.id, true) == true)
+            }
+            val linkedIndividualMatches = individualMatches.filter { match ->
+                belongsToProductEvent(
+                    match.eventId, match.company, match.date, match.title,
+                    allowCompanyDateFallback = match.eventId.isBlank(),
+                )
+            }
+            val bestWon = (
+                card.mapNotNull { it.stars } + linkedRatedMatches.mapNotNull { it.stars }
+            ).maxOrNull()
+            val bestCage = (
+                card.mapNotNull { it.cage } + linkedRatedMatches.mapNotNull { it.cage }
+            ).maxOrNull()
             val ratedWell = (bestWon ?: 0.0) >= 4.25 || (bestCage ?: 0.0) >= 8.0
             val hasVideo = event?.availableVideoSources()?.isNotEmpty() == true ||
-                card.any { it.sources.isNotEmpty() }
+                card.any { it.sources.isNotEmpty() } ||
+                linkedRatedMatches.any { it.hasIndividualVideoPlayback() } ||
+                linkedIndividualMatches.any { it.sources.isNotEmpty() }
             val searchable = normalizeSearch(
-                listOf(product.title, product.company, product.eventDate, event?.title.orEmpty(),
-                    card.joinToString(" ") { it.title }).joinToString(" ")
+                listOf(
+                    product.title, product.company, product.eventDate, event?.title.orEmpty(),
+                    card.joinToString(" ") { it.title },
+                    linkedRatedMatches.joinToString(" ") { it.label },
+                    linkedIndividualMatches.joinToString(" ") { it.label },
+                ).joinToString(" ")
             )
             if (ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
                 Triple(product, bestWon, bestCage)
