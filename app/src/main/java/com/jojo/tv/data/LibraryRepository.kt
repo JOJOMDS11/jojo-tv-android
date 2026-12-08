@@ -1,5 +1,8 @@
 package com.jojo.tv.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -337,6 +340,14 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         loadLiveScheduleFresh().also { scheduleCache.put("live", it) }
     }
 
+    private suspend fun optionalPublicJson(url: String): JSONObject? = try {
+        api.get(url)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
     private suspend fun loadLiveScheduleFresh(): List<ScheduledLiveEvent> {
         val merged = linkedMapOf<String, ScheduledLiveEvent>()
 
@@ -384,22 +395,28 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             )
         }
 
+        // Faz os três downloads independentes em paralelo; aplica depois na mesma ordem de prioridade.
+        val (editorialRoot, feedRoot, stardomRoot) = coroutineScope {
+            val editorial = async { optionalPublicJson("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json") }
+            val feed = async { optionalPublicJson("${NetworkApi.LIBRARY_BASE}/updates.json") }
+            val stardom = async { optionalPublicJson("${NetworkApi.LIBRARY_BASE}/stardom.json") }
+            Triple(editorial.await(), feed.await(), stardom.await())
+        }
+
         // Programação editorial/manual mantém prioridade, mas não é a única origem do catálogo.
         try {
-            val root = api.get("${NetworkApi.LIBRARY_BASE}/config/schedule_exceptions.json")
-            val rows = root.optJSONArray("events")
+            val rows = editorialRoot?.optJSONArray("events")
             if (rows != null) for (index in 0 until rows.length()) {
                 rows.optJSONObject(index)?.let { add(it, index, "schedule") }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // O feed central ainda poderá preencher a agenda se o arquivo de exceções estiver ausente.
         }
 
         try {
-            val root = api.get("${NetworkApi.LIBRARY_BASE}/updates.json")
-            val rows = root.optJSONArray("events")
+            val rows = feedRoot?.optJSONArray("events")
             if (rows != null) {
                 val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
                     .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
@@ -412,7 +429,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     add(row, index, "feed")
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A falha do feed não apaga a programação carregada no arquivo principal.
@@ -422,9 +439,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         // Lemos a lista de episódios diretamente para que shows futuros sem vídeo/capa/horário
         // também façam parte da programação da TV.
         try {
-            val root = api.get("${NetworkApi.LIBRARY_BASE}/stardom.json")
-            val rows = root.optJSONObject("catalogue")?.optJSONArray("episodes")
-                ?: root.optJSONArray("events")
+            val rows = stardomRoot?.optJSONObject("catalogue")?.optJSONArray("episodes")
+                ?: stardomRoot?.optJSONArray("events")
             if (rows != null) {
                 val cutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
                     .format(java.util.Date(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L))
@@ -437,7 +453,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                     add(row, index, "stardom")
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A falha do catálogo Stardom não apaga a programação já carregada das outras fontes.
