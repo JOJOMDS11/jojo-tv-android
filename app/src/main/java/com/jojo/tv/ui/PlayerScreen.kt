@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -1089,6 +1091,13 @@ fun PlayerScreen(
     }
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
+    val playerModeFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(grant.sessionToken) {
+        if (!jojoControlsEnabled) {
+            delay(1200)
+            runCatching { playerModeFocusRequester.requestFocus() }
+        }
+    }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
     val finishCallbackNow = rememberUpdatedState(onFinished)
@@ -1342,6 +1351,8 @@ fun PlayerScreen(
             if (grant.type != "iframe") {
                 val exo = nativePlayerHolder[0] ?: return@cursorHandler false
                 val code = event.keyCode
+                // Com os controles JOJO desligados, deixe as setas/OK chegarem ao PlayerView padrão.
+                if (!jojoControlsEnabled && code != KeyEvent.KEYCODE_PROG_BLUE) return@cursorHandler false
                 val mine = code in setOf(
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
@@ -2201,7 +2212,18 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
-        if (jojoControlsEnabled && grant.type == "iframe") {
+        if (!jojoControlsEnabled && overlaysVisible) {
+            androidx.tv.material3.Button(
+                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp).focusRequester(playerModeFocusRequester),
+                onClick = {
+                    jojoControlsEnabled = true
+                    if (grant.type == "iframe") setWebNavMode(true)
+                    overlaysVisible = true
+                },
+            ) {
+                androidx.tv.material3.Text("ATIVAR CONTROLES JOJO")
+            }
+        } else if (jojoControlsEnabled && grant.type == "iframe") {
             androidx.tv.material3.Button(
                 modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
                 onClick = onFinished,
