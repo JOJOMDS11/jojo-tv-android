@@ -1051,8 +1051,7 @@ fun PlayerScreen(
     jojoPlayerEnabled: Boolean = false,
     onFinished: () -> Unit = {},
 ) {
-    @Suppress("NAME_SHADOWING")
-    val jojoPlayerEnabled = true // controles JOJO sempre ativos nas fontes nativas
+    // Respeita a preferência do usuário: o player JOJO não assume o controle por padrão.
     val context = LocalContext.current
     val activity = context as? Activity
     val wasWindowFullscreen = remember(activity) {
