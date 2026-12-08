@@ -1516,7 +1516,7 @@ fun JojoTvApp() {
         if (token.isNullOrBlank()) {
             legendaryMatches = emptyList()
             legendaryEvents = emptyMap()
-            legendaryError = "Conecte esta TV à sua conta JOJO Library para abrir as lutas lendárias."
+            legendaryError = "Conecte esta TV à sua conta JOJO Library para abrir as lutas em destaque."
             legendaryLoading = false
             return@LaunchedEffect
         }
@@ -1583,10 +1583,10 @@ fun JojoTvApp() {
                     error.message.orEmpty().ifBlank { "A Oracle não conseguiu validar esta consulta. O vínculo da TV foi preservado." }
                 error.status == 404 || error.status == 405 ->
                     "O backend ainda precisa instalar a rota /api/tv/legendary."
-                else -> error.message.orEmpty().ifBlank { "Não foi possível consultar as lutas lendárias." }
+                else -> error.message.orEmpty().ifBlank { "Não foi possível consultar as lutas em destaque." }
             }
         } catch (error: Exception) {
-            legendaryError = error.message ?: "Não foi possível carregar as lutas lendárias."
+            legendaryError = error.message ?: "Não foi possível carregar as lutas em destaque."
         } finally {
             legendaryLoading = false
         }
@@ -2986,7 +2986,7 @@ private fun LegendaryScreen(
         }
 
         if (!connected) {
-            item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar a curadoria de lutas lendárias.") }
+            item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar as lutas em destaque.") }
         } else {
             item {
                 androidx.tv.material3.Text("PESQUISAR LUTADOR OU LUTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -3063,14 +3063,14 @@ private fun LegendaryScreen(
                 )
             }
             if (loading && matches.isEmpty()) {
-                item { EmptyRail(progress.ifBlank { "Carregando lutas WON ≥ 4,25★ e seus shows…" }) }
+                item { EmptyRail(progress.ifBlank { "Carregando lutas bem avaliadas e vídeos disponíveis…" }) }
             } else if (filteredMatches.isEmpty()) {
                 item {
-                    EmptyRail("Nenhuma luta com nota WON de 4,25 estrelas ou mais foi encontrada para essa pesquisa.")
+                    EmptyRail("Nenhuma luta bem avaliada com vídeo disponível foi encontrada para essa pesquisa.")
                 }
             } else if (onlyIndividualMatches) {
                 item {
-                    androidx.tv.material3.Text("LUTAS INDIVIDUAIS · WON ≥ 4,25★", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("LUTAS INDIVIDUAIS · BOAS AVALIAÇÕES", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
                     LegendaryFightRow(
@@ -3085,7 +3085,7 @@ private fun LegendaryScreen(
             } else {
                 item {
                     androidx.tv.material3.Text(
-                        "SHOWS COM LUTAS LENDÁRIAS · WON ≥ 4,25★",
+                        "LUTAS EM DESTAQUE · VÍDEOS DISPONÍVEIS",
                         color = Gold,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
@@ -3915,7 +3915,7 @@ private fun LibraryScreen(
                 .sortedByDescending { it.date }
             item {
                 androidx.tv.material3.Text(
-                    "${fightMatches.size} lutas individuais com vídeo (lendárias, WON/CAGEMATCH)" + if (fightMatches.size > 40) " · mostrando 40" else "",
+                    "${fightMatches.size} lutas individuais com vídeo e boas avaliações (WON/CAGEMATCH)" + if (fightMatches.size > 40) " · mostrando 40" else "",
                     color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 )
             }
