@@ -4267,7 +4267,7 @@ private fun PpvHighlightsScreen(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("PPVS EM DESTAQUE", color = Gold, fontSize = 31.sp, fontWeight = FontWeight.Black)
-                    androidx.tv.material3.Text("Eventos bem avaliados, com vídeo disponível e botão para assistir", color = Muted, fontSize = 13.sp)
+                    androidx.tv.material3.Text("PPVs com lutas do card bem avaliadas, vídeo disponível e botão para assistir", color = Muted, fontSize = 13.sp)
                 }
                 FocusAction("ATUALIZAR", primary = true, compact = true, onClick = onRefresh)
             }
