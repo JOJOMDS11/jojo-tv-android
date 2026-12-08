@@ -13,6 +13,14 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     var individualMatchesEndpointMissing: Boolean = false
         private set
 
+    @Volatile
+    var legendaryFeedError: String = ""
+        private set
+
+    @Volatile
+    var individualMatchesFeedError: String = ""
+        private set
+
     /**
      * Acervo público contém somente mídia reproduzível. Uma fonte individual de luta
      * também conta, mesmo quando o show completo não tem vídeo.
@@ -778,16 +786,23 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
      */
     suspend fun loadLegendaryMatches(deviceToken: String): List<LegendaryMatch> {
         require(deviceToken.isNotBlank()) { "Conecte esta TV à sua conta JOJO." }
-        // A curadoria local não pode desaparecer quando a rota Oracle ainda não foi implantada.
-        // Erros de autenticação continuam sendo fatais; falhas operacionais usam o snapshot.
+        legendaryFeedError = ""
+        // Oracle é uma fonte complementar: uma recusa upstream não pode impedir
+        // que a TV consulte a rota independente de lutas individuais.
         val root = try {
             api.get("${NetworkApi.PPV_API}/api/tv/legendary", deviceToken, timeoutSeconds = 25)
         } catch (error: ApiException) {
-            if (error.status == 401 || error.status == 403) throw error
+            if (error.code == "TV_DEVICE_INVALID") throw error
+            legendaryFeedError = error.message.orEmpty().ifBlank {
+                "A curadoria Oracle está indisponível no momento."
+            }
             JSONObject()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            legendaryFeedError = error.message.orEmpty().ifBlank {
+                "Não foi possível consultar a curadoria Oracle."
+            }
             JSONObject()
         }
         val criticRows = parseLegendaryRows(root.optJSONArray("rows"))
@@ -799,20 +814,30 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
     /**
      * Lutas individuais cadastradas na JOJO Library (vídeo próprio ou trecho de um evento).
-     * Rota esperada: GET /api/tv/matches (ainda não existe no backend; sem ela a lista vem vazia, sem erro).
+     * A rota é consultada mesmo quando a curadoria Oracle está temporariamente recusando acesso.
      */
     suspend fun loadIndividualMatches(deviceToken: String): List<Match> {
         individualMatchesEndpointMissing = false
+        individualMatchesFeedError = ""
         if (deviceToken.isBlank()) return emptyList()
         val root = try {
             api.get("${NetworkApi.PPV_API}/api/tv/matches", deviceToken, timeoutSeconds = 25)
         } catch (error: ApiException) {
-            if (error.status == 401 || error.status == 403) throw error
-            if (error.status == 404 || error.status == 405) individualMatchesEndpointMissing = true
+            if (error.code == "TV_DEVICE_INVALID") throw error
+            if (error.status == 404 || error.status == 405) {
+                individualMatchesEndpointMissing = true
+            } else {
+                individualMatchesFeedError = error.message.orEmpty().ifBlank {
+                    "Não foi possível carregar as lutas individuais aprovadas."
+                }
+            }
             return emptyList()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            individualMatchesFeedError = error.message.orEmpty().ifBlank {
+                "Não foi possível carregar as lutas individuais aprovadas."
+            }
             return emptyList()
         }
         return parseMatchRows(root.optJSONArray("matches") ?: root.optJSONArray("rows"))
@@ -820,6 +845,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
     /** Lendárias (com nota) + lutas individuais, por id estável. */
     suspend fun loadLegendaryWithIndividual(deviceToken: String): Pair<List<LegendaryMatch>, List<Match>> {
+        // loadLegendaryMatches agora usa snapshot em caso de falha Oracle e não aborta
+        // antes da consulta /api/tv/matches. TV_DEVICE_INVALID continua sendo fatal.
         val rated = loadLegendaryMatches(deviceToken)
         val individual = loadIndividualMatches(deviceToken)
         val byId = LinkedHashMap<String, LegendaryMatch>()
