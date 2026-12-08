@@ -472,6 +472,7 @@ fun JojoTvApp() {
     var selectedCardProductLoading by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf("") }
     var activitySyncMessage by remember { mutableStateOf("") }
+    var activitySyncRevision by remember { mutableStateOf(0) }
     var disconnectConfirm by remember { mutableStateOf(false) }
     var exitConfirm by remember { mutableStateOf(false) }
     var selectedCardEvent by remember { mutableStateOf<LibraryEvent?>(null) }
@@ -522,6 +523,20 @@ fun JojoTvApp() {
         tvPreferences.edit().putBoolean("jojo_player_experimental_enabled", jojoPlayerEnabled).apply()
     }
 
+    fun clearLocalAppCache(): String = runCatching {
+        val cacheFiles = context.cacheDir.listFiles().orEmpty()
+        val externalFiles = context.externalCacheDir?.listFiles().orEmpty()
+        val failed = (cacheFiles + externalFiles).distinctBy { it.absolutePath }
+            .filterNot { it.deleteRecursively() }
+        context.cacheDir.mkdirs()
+        context.externalCacheDir?.mkdirs()
+        if (failed.isEmpty()) {
+            "Cache temporário limpo. Login, pareamento, avaliações e progresso foram preservados."
+        } else {
+            "Cache limpo parcialmente; ${failed.size} arquivo(s) temporário(s) estavam em uso. Login e progresso foram preservados."
+        }
+    }.getOrElse { "Não foi possível limpar o cache: ${it.message ?: "erro local"}" }
+
     suspend fun syncMemberActivity(token: String) {
         val snapshot = activityRepository.synchronize(
             deviceToken = token,
@@ -549,15 +564,8 @@ fun JojoTvApp() {
             writeLegacyPersonalRatings(tvPreferences, next)
         } else {
             activityRepository.recordRating(token, key, score)
-            scope.launch {
-                try {
-                    syncMemberActivity(token)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    activitySyncMessage = "Nota salva nesta TV; aguardando sincronização: ${error.message.orEmpty()}"
-                }
-            }
+            activitySyncMessage = "Nota salva nesta TV. Sincronizando com a conta…"
+            activitySyncRevision += 1
         }
     }
 
@@ -570,15 +578,8 @@ fun JojoTvApp() {
             legacyLegendarySeen.setWatched(id, watched)
         } else {
             activityRepository.recordWatched(token, id, watched)
-            scope.launch {
-                try {
-                    syncMemberActivity(token)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    activitySyncMessage = "Status Já vi salvo nesta TV; aguardando sincronização: ${error.message.orEmpty()}"
-                }
-            }
+            activitySyncMessage = "Status Já vi salvo nesta TV. Sincronizando com a conta…"
+            activitySyncRevision += 1
         }
     }
 
@@ -1455,16 +1456,24 @@ fun JojoTvApp() {
         }
     }
 
-    LaunchedEffect(deviceToken, memberNamespace) {
+    LaunchedEffect(deviceToken, memberNamespace, activitySyncRevision) {
         val token = deviceToken?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
-        activitySyncMessage = "Sincronizando Já vi e avaliações…"
+        if (activitySyncMessage.isBlank()) activitySyncMessage = "Sincronizando Já vi e avaliações…"
         while (true) {
             try {
                 syncMemberActivity(token)
             } catch (cancelled: CancellationException) {
+                // A saída da composição/troca de conta cancela o efeito normalmente.
+                // Não apresente esse cancelamento do Compose como falha do endpoint.
                 throw cancelled
             } catch (error: Exception) {
-                activitySyncMessage = "Sincronização pendente; seus dados locais foram preservados. ${error.message.orEmpty()}"
+                val detail = error.message.orEmpty().ifBlank { "serviço temporariamente indisponível" }
+                activitySyncMessage = if (detail.contains("Endpoint não encontrado", true) ||
+                    (error is ApiException && error.status in setOf(404, 405))) {
+                    "Sincronização pendente: falta instalar /api/tv/me/activity no backend JOJOVendas. Os dados locais foram preservados."
+                } else {
+                    "Sincronização pendente; seus dados locais foram preservados. $detail"
+                }
             }
             delay(2 * 60 * 1000L)
         }
@@ -1849,7 +1858,9 @@ fun JojoTvApp() {
                 )
                 Destination.WATCH -> WatchScreen(
                     products = ownedProducts.map(::productWithCover),
-                    events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values).distinctBy { "${it.company}|${it.id}" },
+                    events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values)
+                        .distinctBy { "${it.company}|${it.id}" }
+                        .map(::eventWithPpvCard),
                     connected = !deviceToken.isNullOrBlank(),
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
@@ -1865,6 +1876,7 @@ fun JojoTvApp() {
                     deviceName = Build.MODEL ?: "Android TV",
                     appVersion = com.jojo.tv.BuildConfig.VERSION_NAME,
                     message = listOf(accountMessage, activitySyncMessage).filter(String::isNotBlank).joinToString("\n"),
+                    onClearCache = ::clearLocalAppCache,
                     onPreferences = { destination = Destination.PREFERENCES },
                     updateMessage = updateCheckMessage,
                     onCheckUpdate = ::checkUpdateNow,
@@ -1926,15 +1938,7 @@ fun JojoTvApp() {
                 Destination.PREFERENCES -> TvPreferencesScreen(
                     favoriteCompanies = favoriteCompanies,
                     onToggleFavorite = ::toggleFavoriteCompany,
-                    onClearCache = {
-                        runCatching {
-                            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                            context.externalCacheDir?.listFiles()?.forEach { it.deleteRecursively() }
-                            context.cacheDir.mkdirs()
-                            context.externalCacheDir?.mkdirs()
-                            "Cache temporário da JOJO TV limpo. Login, pareamento, avaliações e progresso foram preservados."
-                        }.getOrElse { "Não foi possível limpar todo o cache: ${it.message ?: "erro local"}" }
-                    },
+                    onClearCache = ::clearLocalAppCache,
                     onBack = { destination = Destination.ACCOUNT },
                 )
             }
@@ -4703,9 +4707,11 @@ private fun AccountScreen(
     purchased: List<PpvProduct>,
     jojoPlayerEnabled: Boolean,
     onToggleJojoPlayer: () -> Unit,
+    onClearCache: () -> String,
     deviceName: String,
     appVersion: String,
     message: String,
+    onClearCache: () -> String,
     onPreferences: () -> Unit,
     updateMessage: String,
     onCheckUpdate: () -> Unit,
@@ -4716,6 +4722,7 @@ private fun AccountScreen(
     onOpenProduct: (PpvProduct) -> Unit,
     onTestPlayers: () -> Unit,
 ) {
+    var cacheStatus by remember { mutableStateOf("") }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 42.dp, vertical = 26.dp),
@@ -4763,6 +4770,16 @@ private fun AccountScreen(
                     FocusAction("ABRIR JOJO WATCH", primary = true, onClick = onWatch)
                 } else FocusAction("CONECTAR PELO CELULAR", primary = true, onClick = onPair)
             }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FocusAction("LIMPAR CACHE DO APP", accent = true, onClick = { cacheStatus = onClearCache() })
+                androidx.tv.material3.Text(
+                    "Apaga somente arquivos temporários. Login, pareamento, avaliações e progresso ficam preservados.",
+                    color = Muted, fontSize = 12.sp, maxLines = 2, modifier = Modifier.weight(1f),
+                )
+            }
+            if (cacheStatus.isNotBlank()) StatusLine(cacheStatus)
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
