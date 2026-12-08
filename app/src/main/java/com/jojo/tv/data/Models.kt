@@ -69,6 +69,13 @@ data class PpvProduct(
     val eventEndsAt: String = "",
     /** Server-authoritative live flag; used when the backend already knows the PPV is on air. */
     val liveNow: Boolean = false,
+    val billingType: String = "",
+    val eventType: String = "",
+    val eventKind: String = "",
+    val featured: Boolean = false,
+    val archivedAt: String = "",
+    val watchEndedAt: String = "",
+    val accessCloseAt: String = "",
 )
 
 data class FightCardMatch(
