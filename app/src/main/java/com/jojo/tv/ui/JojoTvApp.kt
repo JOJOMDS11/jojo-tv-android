@@ -61,6 +61,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -382,6 +384,7 @@ fun JojoTvApp() {
     val tvPreferences = remember(context) { context.getSharedPreferences("jojo_tv_preferences", Context.MODE_PRIVATE) }
     val activityRepository = remember(context) { MemberActivityRepository(context) }
     val scope = rememberCoroutineScope()
+    val screenStateHolder = rememberSaveableStateHolder()
 
     var deviceToken by remember { mutableStateOf(vault.read()) }
     val memberNamespace = if (deviceToken.isNullOrBlank()) "legacy" else activityRepository.namespaceFor(deviceToken!!)
@@ -390,6 +393,7 @@ fun JojoTvApp() {
         if (memberNamespace == "legacy") legacyLegendarySeen else LegendarySeenStore(context, memberNamespace)
     }
     var destination by remember { mutableStateOf(if (deviceToken.isNullOrBlank()) Destination.PAIR else Destination.HOME) }
+    var playbackReturnDestination by remember { mutableStateOf(Destination.HOME) }
     val libraryEvents = remember { mutableStateListOf<LibraryEvent>() }
     val liveScheduleEvents = remember { mutableStateListOf<ScheduledLiveEvent>() }
     val ppvProducts = remember { mutableStateListOf<PpvProduct>() }
@@ -896,7 +900,7 @@ fun JojoTvApp() {
         val active = playbackGrant ?: return
         if (active.eventId.startsWith("player-test-")) {
             closeCurrentPlayback()
-            destination = Destination.ACCOUNT
+            destination = playbackReturnDestination
             return
         }
         postPlaybackGrant = active
@@ -961,6 +965,7 @@ fun JojoTvApp() {
         tvPreferences.edit().putString("resume_company", event.company.lowercase()).apply()
         continueWatchingEvent = event
         continueWatchingPosition = savedPosition
+        playbackReturnDestination = if (destination == Destination.POST_PLAYBACK) playbackReturnDestination else destination
         playbackGrant = PlaybackGrant(
             title = playbackTitle,
             type = chosen.playbackType,
@@ -1279,6 +1284,7 @@ fun JojoTvApp() {
                         runCatching { repository.closePlayback(grant.sessionToken, token) }
                         throw storageError
                     }
+                    playbackReturnDestination = if (destination == Destination.POST_PLAYBACK) playbackReturnDestination else destination
                     playbackGrant = grant
                     busyMessage = ""
                 } catch (error: Exception) {
@@ -1591,7 +1597,7 @@ fun JojoTvApp() {
         postPlaybackEvent = null
         postPlaybackGrant = null
         postPlaybackMessage = ""
-        destination = Destination.HOME
+        destination = playbackReturnDestination
     }
 
     BackHandler(enabled = selectedEvent != null || selectedSourceSelection != null || selectedScheduleEvent != null || selectedProduct != null || selectedCardProduct != null || selectedCardEvent != null || disconnectConfirm || checkoutUrl.isNotBlank() || showStoreQr) {
@@ -1689,6 +1695,7 @@ fun JojoTvApp() {
                     else { destination = Destination.PAIR; if (pairing == null) startPairing() }
                 },
             )
+            screenStateHolder.SaveableStateProvider(destination.name) {
             when (destination) {
                 Destination.PAIR -> PairingScreen(
                     pairing = pairing,
@@ -1871,7 +1878,7 @@ fun JojoTvApp() {
                         if (event != null && event.availableVideoSources().isNotEmpty()) {
                             postPlaybackEvent = null
                             postPlaybackGrant = null
-                            destination = Destination.HOME
+                            destination = playbackReturnDestination
                             playEvent(event)
                         }
                     },
@@ -1879,7 +1886,7 @@ fun JojoTvApp() {
                         postPlaybackEvent = null
                         postPlaybackGrant = null
                         postPlaybackMessage = ""
-                        destination = Destination.HOME
+                        destination = playbackReturnDestination
                     },
                 )
                 Destination.PREFERENCES -> TvPreferencesScreen(
@@ -1887,6 +1894,7 @@ fun JojoTvApp() {
                     onToggleFavorite = ::toggleFavoriteCompany,
                     onBack = { destination = Destination.ACCOUNT },
                 )
+            }
             }
         }
 
@@ -2395,7 +2403,7 @@ private fun NewsScreen(
             .sortedWith(compareByDescending<LegendaryMatch> { it.addedAtMillis }.thenByDescending { it.date })
     }
     val recentCutoff = nowMillis - 60L * 24L * 60L * 60L * 1000L
-    var contentType by remember { mutableStateOf(0) }
+    var contentType by rememberSaveable { mutableStateOf(0) }
     val recentEvents = remember(events.size, catalogRevision) {
         events.asSequence()
             .filter(::isDisplayableEventTitle)
@@ -2675,16 +2683,16 @@ private fun LegendaryScreen(
     onOpenEvent: (LibraryEvent) -> Unit,
     onPlayShow: (LibraryEvent) -> Unit,
 ) {
-    var selectedCompany by remember { mutableStateOf("TODAS") }
-    var selectedBrand by remember { mutableStateOf("TODAS") }
-    var selectedYear by remember { mutableStateOf(0) }
-    var selectedVideoType by remember { mutableStateOf("TODAS") }
-    var onlyIndividualMatches by remember { mutableStateOf(false) }
-    var searchDraft by remember { mutableStateOf("") }
-    var appliedSearch by remember { mutableStateOf("") }
-    var pageIndex by remember { mutableStateOf(0) }
-    var picker by remember { mutableStateOf("") }
-    var shuffleKey by remember { mutableStateOf(0) }
+    var selectedCompany by rememberSaveable { mutableStateOf("TODAS") }
+    var selectedBrand by rememberSaveable { mutableStateOf("TODAS") }
+    var selectedYear by rememberSaveable { mutableStateOf(0) }
+    var selectedVideoType by rememberSaveable { mutableStateOf("TODAS") }
+    var onlyIndividualMatches by rememberSaveable { mutableStateOf(false) }
+    var searchDraft by rememberSaveable { mutableStateOf("") }
+    var appliedSearch by rememberSaveable { mutableStateOf("") }
+    var pageIndex by rememberSaveable { mutableStateOf(0) }
+    var picker by rememberSaveable { mutableStateOf("") }
+    var shuffleKey by rememberSaveable { mutableStateOf(0) }
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
@@ -3625,7 +3633,7 @@ private fun LibraryScreen(
 ) {
     // Mesma barra do site; "OUTRAS" reúne as companhias com poucos eventos vinculados.
     val companies = listOf("TODAS", "WWE", "WCW", "ECW", "TNA", "ROH", "NJPW", "NXT", "AEW", "LUCHA", "STARDOM", "OUTRAS")
-    var showFights by remember { mutableStateOf(false) }
+    var showFights by rememberSaveable { mutableStateOf(false) }
     val query = searchQuery.trim()
     val searching = query.isNotEmpty()
     val globalSearch = selectedCompany == "TODAS" && query.length >= 2
