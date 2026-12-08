@@ -350,7 +350,10 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        val sorted = sortNewsEvents(enriched.filter { it.hasPlayableCatalogVideo() })
+        // Recent editorial rows stay visible while their video source is being linked.
+        val sorted = sortNewsEvents(enriched.filter {
+            it.hasPlayableCatalogVideo() || (it.date.take(10) >= recentCutoff && it.thumbnail.isNotBlank())
+        })
         if (sorted.isNotEmpty()) libraryCache.put("home", sorted)
         sorted
     }
@@ -488,8 +491,10 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     }
 
     private fun schedulePosterFallback(id: String, title: String, date: String = ""): String = when {
+        (id.contains("raw", ignoreCase = true) || title.contains("Raw", true)) && date == "2026-12-07" ->
+            "https://www.wwe.com/f/styles/wwe_16_9_xl/public/2026/12/20261207_RAW_feed.jpg"
         id.contains("finalbattle", ignoreCase = true) || (title.contains("Final Battle", true) && (date.startsWith("2026") || id.contains("2026"))) ->
-            "https://www.allelitewrestling.com/imgproxy/kAlrmXe-irlrKI01hLoQ1KR9DNkW2anlOhr42ndfUwM/rs%3Afit%3A3000%3A0%3A0/g%3Ace/q%3A90/aHR0cHM6Ly9zdG9yYWdlLmdvb2dsZWFwaXMuY29tL2FsbGVsaXRld3Jlc3RsaW5nLWNvbS1wcm9kLzIwMjYvMTAvMTkvODFiZGU5ODUtMzRhYi00NTJjLWIxOGMtNGFmNDNkYWJlNWNiLmpwZw.jpg"
+            "https://www.allelitewrestling.com/imgproxy/kAlrmXe-irlrKI01hLoQ1KR9DNkW2anlOhr42ndfUwM/rs%3Afit%3A3000%3A0%3A0/g%3Ace/q%3A90/aHR0cHM6Ly9zdG9yYWdlLmdvb2dsZWFwaXMuY29tL2FsbGVsaWV0d3Jlc3RsaW5nLWNvbS1wcm9kLzIwMjYvMTAvMTkvODFiZGU5ODUtMzRhYi00NTJjLWIxOGMtNGFmNDNkYWJlNWNiLmpwZw.jpg"
         id.contains("worlds-end-2026", ignoreCase = true) || title.contains("Worlds End 2026", true) ->
             "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
         else -> ""
@@ -548,7 +553,11 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        return sortEvents(enriched.filter { it.hasPlayableCatalogVideo() })
+        val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
+        return sortEvents(enriched.filter {
+            it.hasPlayableCatalogVideo() || (it.date.take(10) >= recentCutoff && it.thumbnail.isNotBlank())
+        })
     }
 
     private fun sortEvents(list: List<LibraryEvent>): List<LibraryEvent> =
@@ -575,7 +584,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             title = title,
             date = row.optString("date"),
             year = row.optInt("year"),
-            thumbnail = httpsOnly(firstNonBlank(row, "thumbnail", "poster", "poster_url", "image_url", "event_poster_url")),
+            thumbnail = httpsOnly(firstNonBlank(row, "thumbnail", "poster", "poster_url", "image_url", "event_poster_url"))
+                .ifBlank { schedulePosterFallback(row.optString("id"), title, row.optString("date").take(10)) },
             description = firstNonBlank(row, "description", "summary", "synopsis"),
             durationSeconds = row.optDouble("duration", 0.0),
             publicPlaybackUrl = publicSource.first,
