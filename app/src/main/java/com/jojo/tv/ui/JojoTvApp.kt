@@ -2800,6 +2800,7 @@ private fun LegendaryScreen(
     var pageIndex by rememberSaveable { mutableStateOf(0) }
     var picker by rememberSaveable { mutableStateOf("") }
     var shuffleKey by rememberSaveable { mutableStateOf(0) }
+    var previousMatchSample by rememberSaveable { mutableStateOf("") }
 
     fun brandFor(match: LegendaryMatch): String {
         val event = eventsByMatch[match.id]
@@ -2896,7 +2897,16 @@ private fun LegendaryScreen(
     val pageItemCount = if (onlyIndividualMatches) filteredMatches.size else showRows.size
     val pageCount = 1
     val safePage = 0
-    val visibleMatches = remember(filteredMatches, shuffleKey) { filteredMatches.shuffled().take(5) }
+    val visibleMatches = remember(filteredMatches, shuffleKey) {
+        val shuffled = filteredMatches.shuffled()
+        val sample = shuffled.take(5)
+        val sampleKey = sample.map { it.id }.sorted().joinToString("|")
+        // Quando há mais de cinco opções, nunca repetir exatamente a mesma seleção no botão Atualizar.
+        if (shuffled.size > 5 && sampleKey == previousMatchSample) shuffled.drop(1).take(5) else sample
+    }
+    LaunchedEffect(visibleMatches) {
+        previousMatchSample = visibleMatches.map { it.id }.sorted().joinToString("|")
+    }
     val visibleShowRows = remember(showRows) { showRows }
 
     LaunchedEffect(selectedCompany, selectedBrand, selectedYear, selectedVideoType, onlyIndividualMatches, appliedSearch, shuffleKey) {
