@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -1051,8 +1054,6 @@ fun PlayerScreen(
     jojoPlayerEnabled: Boolean = false,
     onFinished: () -> Unit = {},
 ) {
-    @Suppress("NAME_SHADOWING")
-    val jojoPlayerEnabled = true // controles JOJO sempre ativos nas fontes nativas
     val context = LocalContext.current
     val activity = context as? Activity
     val wasWindowFullscreen = remember(activity) {
@@ -1087,12 +1088,21 @@ fun PlayerScreen(
             }
         }
     }
+    // Player JOJO desligado por padrão; azul ou botão na tela ativa os controles extras.
+    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoPlayerEnabled) }
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
-    var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(true) }
+    var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(false) }
+    val playerModeFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(grant.sessionToken) {
+        if (!jojoControlsEnabled) {
+            delay(1200)
+            runCatching { playerModeFocusRequester.requestFocus() }
+        }
+    }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
     val finishCallbackNow = rememberUpdatedState(onFinished)
-    val jojoPlayerEnabledNow = rememberUpdatedState(jojoPlayerEnabled)
+    val jojoPlayerEnabledNow = rememberUpdatedState(jojoControlsEnabled)
     var finishNotified by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     var nativePosition by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
     var nativeDuration by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
@@ -1342,13 +1352,15 @@ fun PlayerScreen(
             if (grant.type != "iframe") {
                 val exo = nativePlayerHolder[0] ?: return@cursorHandler false
                 val code = event.keyCode
+                // Desligado: deixe o controle padrão do Media3 receber setas/OK. Azul alterna para o player JOJO.
+                if (!jojoControlsEnabled && code != KeyEvent.KEYCODE_PROG_BLUE) return@cursorHandler false
                 val mine = code in setOf(
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
-                    KeyEvent.KEYCODE_PROG_GREEN, KeyEvent.KEYCODE_PROG_YELLOW,
+                    KeyEvent.KEYCODE_PROG_GREEN, KeyEvent.KEYCODE_PROG_YELLOW, KeyEvent.KEYCODE_PROG_BLUE,
                 )
                 if (!mine) return@cursorHandler false
                 if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler true
@@ -1384,6 +1396,12 @@ fun PlayerScreen(
                         exo.setPlaybackSpeed(next)
                         nativeSpeed = next
                         nativeLabel = "Velocidade " + next + "x"
+                        nativeKick += 1
+                    }
+                    KeyEvent.KEYCODE_PROG_BLUE -> if (event.repeatCount == 0) {
+                        jojoControlsEnabled = !jojoControlsEnabled
+                        overlaysVisible = jojoControlsEnabled
+                        nativeLabel = if (jojoControlsEnabled) "CONTROLES JOJO ATIVADOS" else "CONTROLES PADRÃO ATIVADOS"
                         nativeKick += 1
                     }
                     KeyEvent.KEYCODE_PROG_GREEN -> if (event.repeatCount == 0 && !finishNotified) {
@@ -1445,10 +1463,12 @@ fun PlayerScreen(
             }
 
             if (blueKey) {
-                val enablingNavigation = !webNavMode
-                setWebNavMode(enablingNavigation)
+                jojoControlsEnabled = !jojoControlsEnabled
+                overlaysVisible = jojoControlsEnabled
+                setWebNavMode(jojoControlsEnabled)
                 transportToast = (transportToast.first + 1) to
-                    if (enablingNavigation) "NAVEGAÇÃO ATIVADA · SETAS ESCOLHEM · OK CONFIRMA" else "NAVEGAÇÃO DESATIVADA"
+                    if (jojoControlsEnabled) "CONTROLES JOJO ATIVADOS · SETAS E OK PARA NAVEGAR"
+                    else "CONTROLES PADRÃO ATIVADOS"
                 return@cursorHandler true
             }
             if (webNavMode) {
@@ -1797,7 +1817,7 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(15_000, 45_000, 1_500, 5_000)
+                        .setBufferDurationsMs(20_000, 60_000, 2_500, 8_000)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .build()
                     ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
@@ -1819,9 +1839,9 @@ fun PlayerScreen(
                         if (grant.type == "hls" || grant.type == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
-                                    .setTargetOffsetMs(12_000L)
-                                    .setMinOffsetMs(5_000L)
-                                    .setMaxOffsetMs(20_000L)
+                                    .setTargetOffsetMs(15_000L)
+                                    .setMinOffsetMs(7_000L)
+                                    .setMaxOffsetMs(25_000L)
                                     .setMinPlaybackSpeed(0.97f)
                                     .setMaxPlaybackSpeed(1.03f)
                                     .build()
@@ -1909,7 +1929,7 @@ fun PlayerScreen(
                     factory = { viewContext ->
                         PlayerView(viewContext).apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                            useController = !jojoPlayerEnabled
+                            useController = !jojoControlsEnabled
                             isFocusable = true
                             isFocusableInTouchMode = true
                             post { requestFocus() }
@@ -1919,9 +1939,12 @@ fun PlayerScreen(
                             this.player = player
                         }
                     },
-                    update = { it.player = player },
+                    update = {
+                        it.player = player
+                        it.useController = !jojoControlsEnabled
+                    },
                 )
-                if (nativeBarVisible || !nativeIsPlaying) {
+                if (jojoControlsEnabled && (nativeBarVisible || !nativeIsPlaying)) {
                     androidx.tv.material3.Text(
                         grant.title,
                         color = Color.White, fontSize = 20.sp, maxLines = 1,
@@ -2190,17 +2213,33 @@ fun PlayerScreen(
         }
         if (overlaysVisible) {
             androidx.tv.material3.Text(
-                (if (jojoPlayerEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
+                (if (jojoControlsEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
-        if (jojoPlayerEnabled && grant.type == "iframe") {
+        if (!jojoControlsEnabled) {
             androidx.tv.material3.Button(
-                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
-                onClick = onFinished,
+                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp).focusRequester(playerModeFocusRequester),
+                onClick = {
+                    jojoControlsEnabled = true
+                    overlaysVisible = true
+                    if (grant.type == "iframe") setWebNavMode(true)
+                },
             ) {
-                androidx.tv.material3.Text("ENCERRAR E AVALIAR")
+                androidx.tv.material3.Text("ATIVAR CONTROLES JOJO")
+            }
+        } else if (grant.type == "iframe") {
+            Column(
+                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.tv.material3.Button(onClick = { setWebNavMode(!webNavMode) }) {
+                    androidx.tv.material3.Text(if (webNavMode) "SAIR DOS CONTROLES" else "ATIVAR NAVEGAÇÃO")
+                }
+                androidx.tv.material3.Button(onClick = onFinished) {
+                    androidx.tv.material3.Text("ENCERRAR E AVALIAR")
+                }
             }
         }
         if (transportBarVisible) {
