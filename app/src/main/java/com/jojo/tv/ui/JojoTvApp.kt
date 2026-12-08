@@ -2025,9 +2025,11 @@ fun JojoTvApp() {
                                 }
                                 busyMessage = if (confirmed) {
                                     checkoutUrl = ""
-                                    "✅ Compra confirmada! O acesso foi liberado nesta TV."
+                                    if (product.priceCents <= 0L) "✅ Resgate confirmado! O acesso gratuito foi liberado nesta TV."
+                                    else "✅ Compra confirmada! O acesso foi liberado nesta TV."
                                 } else {
-                                    "Ainda não recebemos a confirmação do pagamento. Aguarde alguns instantes e verifique novamente."
+                                    if (product.priceCents <= 0L) "Ainda não encontramos o resgate gratuito. Confirme na JOJO Library e tente novamente."
+                                    else "Ainda não recebemos a confirmação do pagamento. Aguarde alguns instantes e verifique novamente."
                                 }
                             } catch (error: Exception) {
                                 busyMessage = error.message ?: "Não foi possível consultar seus acessos."
@@ -2042,7 +2044,7 @@ fun JojoTvApp() {
                     } else if (!playbackBusy) {
                         playbackBusy = true
                         scope.launch {
-                            busyMessage = "Validando sua compra no JOJO WATCH…"
+                            busyMessage = "Validando seu acesso no JOJO WATCH…"
                             try {
                                 val eventId = product.eventId.ifBlank { throw IllegalStateException("Este PPV ainda não está vinculado a um evento para reprodução.") }
                                 playbackGrant = repository.requestPlayback(eventId, token)
@@ -2056,6 +2058,10 @@ fun JojoTvApp() {
                             }
                         }
                     }
+                },
+                onRescueFree = {
+                    checkoutUrl = freePpvRescueUrl(product.id)
+                    busyMessage = "Leia o QR com o celular, resgate na JOJO Library e depois atualize o acesso nesta TV."
                 },
                 onDismiss = { selectedProduct = null; checkoutUrl = ""; busyMessage = "" },
                 onBuy = {
@@ -2231,11 +2237,16 @@ private fun TopBar(
             }
         }
         FocusAction(
-            "LOJA",
+            "✦ LOJA",
             selected = destination == Destination.STORE,
             compact = true,
-            accent = newStoreCount > 0,
-            badgeText = newStoreCount.takeIf { it > 0 }?.let { "($it novidades)" },
+            accent = true,
+            live = liveNowCount > 0,
+            badgeText = when {
+                newStoreCount > 0 -> "($newStoreCount)"
+                liveNowCount > 0 -> "(AO VIVO)"
+                else -> null
+            },
         ) { onNavigate(Destination.STORE) }
         FocusAction(if (connected) "CONTA" else "CONECTAR TV", selected = destination in setOf(Destination.PAIR, Destination.ACCOUNT, Destination.PREFERENCES, Destination.PLAYER_TESTS), compact = true, accent = true, onClick = onConnect)
     }
@@ -3841,6 +3852,27 @@ private fun PpvProduct.storeOrderTimestamp(): Long {
 private fun PpvProduct.storeStableKey(): String =
     id.ifBlank { eventId }.ifBlank { "$company|$title|$eventDate" }
 
+private fun freePpvRescueUrl(productId: String): String =
+    Uri.parse("${NetworkApi.LIBRARY_BASE.trimEnd('/')}/")
+        .buildUpon()
+        .appendQueryParameter("ppv_product", productId)
+        .build()
+        .toString()
+
+@Composable
+private fun StoreMetric(label: String, value: Int, valueColor: Color = White) {
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .background(Color(0x55302A49))
+            .border(1.dp, Color(0x665D5278), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        androidx.tv.material3.Text(value.toString(), color = valueColor, fontSize = 22.sp, fontWeight = FontWeight.Black)
+        androidx.tv.material3.Text(label, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+    }
+}
+
 @Composable
 private fun StoreScreen(
     products: List<PpvProduct>,
@@ -3889,30 +3921,64 @@ private fun StoreScreen(
     }
     val reservedKeys = setOfNotNull(nearest?.storeStableKey(), featured?.storeStableKey())
     val remaining = orderedProducts.filterNot { it.storeStableKey() in reservedKeys }
+    val freeCount = activeProducts.count { it.priceCents <= 0L }
+    val liveCount = activeProducts.count { it.isLiveAt(now) }
     val categories = listOf(
         Triple("all", "Todas", activeProducts.size),
         Triple("ppv", "PPVs", activeProducts.count { it.storeCategory() == "ppv" }),
         Triple("weekly", "Semanais", activeProducts.count { it.storeCategory() == "weekly" }),
-        Triple("free", "Grátis", activeProducts.count { it.priceCents <= 0L }),
+        Triple("free", "Grátis", freeCount),
         Triple("subscription", "Assinaturas", activeProducts.count { it.storeCategory() == "subscription" }),
     )
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                androidx.tv.material3.Text("LOJA JOJO PPV", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text(
-                    if (connected) "Escolha um evento e conclua a compra pelo celular."
-                    else "Conecte sua conta para vincular as compras à JOJO Library.",
-                    color = Muted,
-                    fontSize = 15.sp,
-                )
+        Box(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Brush.horizontalGradient(listOf(Color(0xFF55164F), Color(0xFF30204F), Color(0xFF15162E))))
+                .border(1.5.dp, Color(0xFF9A5B91), RoundedCornerShape(22.dp))
+                .padding(horizontal = 22.dp, vertical = 16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Tag("JOJO PPV STORE", Gold)
+                        if (liveCount > 0) Tag("● AO VIVO", Color(0xFFFF365D))
+                        if (freeCount > 0) Tag("RESGATES GRÁTIS", Color(0xFF35D399))
+                    }
+                    androidx.tv.material3.Text(
+                        "SUA PRÓXIMA NOITE DE LUTA COMEÇA AQUI",
+                        color = White,
+                        fontSize = 25.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    androidx.tv.material3.Text(
+                        "PPVs, semanais, eventos gratuitos e assinaturas em um só lugar.",
+                        color = Color(0xFFE4D7EE),
+                        fontSize = 13.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        StoreMetric("OFERTAS", activeProducts.size)
+                        StoreMetric("GRÁTIS", freeCount, Color(0xFF62E6A8))
+                        StoreMetric("NO AR", liveCount, Color(0xFFFF708A))
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.tv.material3.Text("COMPRE OU RESGATE PELO CELULAR", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    FocusAction("ABRIR LOJA NO CELULAR", primary = true, onClick = onOpenStoreQr)
+                }
             }
-            FocusAction("ABRIR LOJA NO CELULAR", primary = true, onClick = onOpenStoreQr)
         }
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.tv.material3.Text(
                 if (categoryFilter == "all") "${activeProducts.size} oferta(s) disponível(is)"
@@ -3921,13 +3987,16 @@ private fun StoreScreen(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
             )
+            Spacer(Modifier.weight(1f))
+            androidx.tv.material3.Text("ESCOLHA UMA CATEGORIA", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             items(categories, key = { it.first }) { (key, label, count) ->
                 FocusAction(
-                    "$label ($count)",
+                    if (key == "free") "✦ $label ($count)" else "$label ($count)",
                     selected = categoryFilter == key,
                     compact = true,
+                    accent = key == "free" || key == "subscription",
                     onClick = { categoryFilter = key },
                 )
             }
@@ -3991,30 +4060,43 @@ private fun StoreScreen(
 @Composable
 private fun FeaturedPpv(product: PpvProduct, owned: Boolean, onOpen: (PpvProduct) -> Unit, highlightLabel: String) {
     val schedule = remember(product.eventDate, product.eventTime) { formatEventSchedule(product.eventDate, product.eventTime, System.currentTimeMillis()) }
+    val freeOffer = product.priceCents <= 0L && !owned
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF4A1650), Color(0xFF2A1B52), Color(0xFF16122C))))
-            .border(2.dp, Gold, RoundedCornerShape(20.dp)).padding(18.dp),
+            .border(2.dp, if (freeOffer) Color(0xFF48D99A) else Gold, RoundedCornerShape(20.dp)).padding(18.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RemoteCover(product.posterUrl, "Pôster de ${product.title}", Modifier.width(300.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), product.company)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Tag(highlightLabel, if (highlightLabel.contains("DESTAQUE")) Gold else Cyan)
+            Tag(if (freeOffer) "✦ RESGATE GRÁTIS" else highlightLabel, if (freeOffer) Color(0xFF35D399) else if (highlightLabel.contains("DESTAQUE")) Gold else Cyan)
             androidx.tv.material3.Text(product.title, color = White, fontSize = 28.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
             androidx.tv.material3.Text(
                 "${product.company} · ${schedule.dateLabel}${schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()} · ${schedule.countdown}",
                 color = Cyan, fontSize = 14.sp, fontWeight = FontWeight.Bold,
             )
             androidx.tv.material3.Text(
-                if (owned) "✅ Você já comprou este PPV" else formatMoney(product.priceCents),
-                color = if (owned) Color(0xFF39D98A) else Magenta, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                when {
+                    owned -> "✓ ACESSO LIBERADO NA SUA CONTA"
+                    freeOffer -> "GRÁTIS PARA MEMBROS JOJO · SEM PIX"
+                    else -> formatMoney(product.priceCents)
+                },
+                color = if (owned || freeOffer) Color(0xFF62E6A8) else Magenta,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
-        FocusAction(if (owned) "VER DETALHES" else "COMPRAR", primary = true) { onOpen(product) }
+        FocusAction(
+            when {
+                owned -> "VER DETALHES"
+                freeOffer -> "RESGATAR"
+                else -> "VER OFERTA"
+            },
+            primary = true,
+        ) { onOpen(product) }
     }
 }
-
 @Composable
 private fun StoreQrDialog(url: String, onDismiss: () -> Unit) {
     ModalScrim(onDismiss) {
@@ -5102,6 +5184,7 @@ private fun ProductDetail(
     onViewCard: () -> Unit,
     onRefreshAccess: () -> Unit,
     onPlayOwned: () -> Unit,
+    onRescueFree: () -> Unit,
     onDismiss: () -> Unit,
     onBuy: () -> Unit,
 ) {
@@ -5112,44 +5195,84 @@ private fun ProductDetail(
     val schedule = remember(product.eventDate, product.eventTime, nowMillis) {
         formatEventSchedule(product.eventDate, product.eventTime, nowMillis)
     }
+    val freeOffer = product.priceCents <= 0L
+    val canWatchNow = owned && ppvCanWatchNow(product, nowMillis)
     ModalScrim(onDismiss) {
-        Row(Modifier.fillMaxWidth(0.86f).height(420.dp).clip(RoundedCornerShape(24.dp)).background(Panel).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Row(Modifier.fillMaxWidth(0.86f).height(440.dp).clip(RoundedCornerShape(24.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF20152D), Panel, Color(0xFF151426))))
+            .border(1.5.dp, if (freeOffer && !owned) Color(0xFF48D99A) else Color(0xFF55466A), RoundedCornerShape(24.dp))
+            .padding(26.dp), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
             RemoteCover(product.posterUrl, "Pôster de ${product.title}", Modifier.width(245.dp).fillMaxHeight(), product.company)
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     androidx.tv.material3.Text("JOJO PPV · ${product.company}", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    if (owned) Tag("✅ COMPRADO", Color(0xFF39D98A))
+                    if (owned) Tag("✓ ACESSO RESGATADO", Color(0xFF39D98A))
+                    else if (freeOffer) Tag("✦ GRÁTIS PARA MEMBROS", Color(0xFF35D399))
                 }
-                androidx.tv.material3.Text(product.title, color = White, fontSize = 29.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                androidx.tv.material3.Text("Data do show: ${schedule.dateLabel}" + schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty(), color = Muted, fontSize = 16.sp)
-                androidx.tv.material3.Text(schedule.countdown, color = if (owned) Color(0xFF39D98A) else Gold, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text(product.description.ifBlank { "Evento especial disponível na loja JOJOVendas." }, color = Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                androidx.tv.material3.Text(formatMoney(product.priceCents), color = Magenta, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(product.title, color = White, fontSize = 28.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                androidx.tv.material3.Text("Data do show: ${schedule.dateLabel}" + schedule.timeLabel.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty(), color = Muted, fontSize = 15.sp)
+                androidx.tv.material3.Text(schedule.countdown, color = if (owned) Color(0xFF39D98A) else Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(
+                    product.description.ifBlank { "Evento especial disponível na Loja JOJO." },
+                    color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                androidx.tv.material3.Text(
+                    if (freeOffer) "GRÁTIS · SEM PIX OU COBRANÇA" else formatMoney(product.priceCents),
+                    color = if (freeOffer) Color(0xFF62E6A8) else Magenta,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Black,
+                )
                 if (checkoutUrl.isNotBlank()) {
                     val qr = remember(checkoutUrl) { createQr(checkoutUrl) }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (qr != null) Image(qr.asImageBitmap(), null, Modifier.size(105.dp))
-                        androidx.tv.material3.Text("Escaneie para pagar com segurança no celular. O acesso só aparece depois da confirmação do pagamento.", color = White, fontSize = 13.sp)
+                        if (qr != null) Image(qr.asImageBitmap(), null, Modifier.size(108.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            androidx.tv.material3.Text(
+                                if (freeOffer) "RESGATE GRATUITO PELO CELULAR" else "PAGAMENTO PELO CELULAR",
+                                color = if (freeOffer) Color(0xFF62E6A8) else Gold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            androidx.tv.material3.Text(
+                                if (freeOffer) "Escaneie o QR, entre na JOJO Library se solicitado e toque em “Acessar gratuitamente”. Depois volte à TV e confirme o resgate."
+                                else "Escaneie para pagar com segurança no celular. O acesso aparece após a confirmação do pagamento.",
+                                color = White,
+                                fontSize = 12.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 if (busyMessage.isNotBlank()) StatusLine(busyMessage)
                 Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     FocusAction("VER LUTAS VINCULADAS", accent = true, onClick = onViewCard)
-                    val canWatchNow = owned && ppvCanWatchNow(product, nowMillis)
-                if (canWatchNow) FocusAction("ASSISTIR AGORA", primary = true, onClick = onPlayOwned)
-                else if (!owned) FocusAction(if (connected) "COMPRAR PELO CELULAR" else "CONECTAR TV PARA COMPRAR", primary = true, onClick = onBuy)
-                else androidx.tv.material3.Text("A transmissão ainda não começou. ${schedule.countdown}", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    when {
+                        canWatchNow -> FocusAction("ASSISTIR AGORA", primary = true, onClick = onPlayOwned)
+                        owned -> androidx.tv.material3.Text("Acesso liberado. A transmissão ainda não começou. ${schedule.countdown}", color = Gold, fontSize = 13.sp)
+                        freeOffer && connected && checkoutUrl.isBlank() ->
+                            FocusAction("RESGATAR GRÁTIS", primary = true, onClick = onRescueFree)
+                        freeOffer && connected ->
+                            FocusAction("QR DE RESGATE ABERTO", accent = true, onClick = onRescueFree)
+                        !freeOffer ->
+                            FocusAction(if (connected) "COMPRAR PELO CELULAR" else "CONECTAR TV PARA COMPRAR", primary = true, onClick = onBuy)
+                        else ->
+                            FocusAction("CONECTAR TV PARA RESGATAR", primary = true, onClick = onBuy)
+                    }
                     FocusAction("FECHAR", onClick = onDismiss)
                 }
                 if (!owned && connected && checkoutUrl.isNotBlank()) {
-                    FocusAction("JÁ PAGUEI · VERIFICAR COMPRA", accent = true, onClick = onRefreshAccess)
+                    FocusAction(
+                        if (freeOffer) "JÁ RESGATEI · ATUALIZAR ACESSO" else "JÁ PAGUEI · VERIFICAR COMPRA",
+                        accent = true,
+                        onClick = onRefreshAccess,
+                    )
                 }
             }
         }
     }
 }
-
 @Composable
 private fun EventRail(events: List<LibraryEvent>, onOpen: (LibraryEvent) -> Unit) {
     if (events.isEmpty()) EmptyRail("Carregando o acervo…") else LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -5235,17 +5358,33 @@ private fun EventCard(event: LibraryEvent, modifier: Modifier = Modifier, onClic
 
 @Composable
 private fun ProductCard(product: PpvProduct, modifier: Modifier = Modifier, owned: Boolean = false, live: Boolean = false, onClick: (PpvProduct) -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(13.dp)).background(Panel).clickFocus { onClick(product) }) {
+    val freeOffer = product.priceCents <= 0L && !owned
+    Column(
+        modifier.clip(RoundedCornerShape(13.dp))
+            .background(Panel)
+            .border(if (freeOffer) 1.5.dp else 1.dp, if (freeOffer) Color(0xFF358E70) else Color(0xFF393149), RoundedCornerShape(13.dp))
+            .clickFocus { onClick(product) },
+    ) {
         Box {
             RemoteCover(product.posterUrl, "Pôster de ${product.title}", Modifier.fillMaxWidth().aspectRatio(16f / 9f), product.company)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (owned) Tag("✅ COMPRADO", Color(0xFF39D98A))
+            Column(Modifier.align(Alignment.TopStart).padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (owned) Tag("✓ ACESSO LIBERADO", Color(0xFF39D98A))
+                else if (freeOffer) Tag("✦ RESGATAR GRÁTIS", Color(0xFF35D399))
                 if (live) Tag("● AO VIVO", Color(0xFFFF365D))
             }
         }
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             androidx.tv.material3.Text(product.title, color = White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            androidx.tv.material3.Text("${product.company} · ${formatMoney(product.priceCents)}", color = Magenta, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            androidx.tv.material3.Text(
+                when {
+                    owned -> "${product.company} · ACESSO LIBERADO"
+                    freeOffer -> "${product.company} · GRÁTIS"
+                    else -> "${product.company} · ${formatMoney(product.priceCents)}"
+                },
+                color = if (owned || freeOffer) Color(0xFF62E6A8) else Magenta,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
             var nowMillis by remember(product.id) { mutableStateOf(System.currentTimeMillis()) }
             LaunchedEffect(product.id) { while (true) { delay(60_000); nowMillis = System.currentTimeMillis() } }
             val schedule = remember(product.eventDate, product.eventTime, nowMillis) { formatEventSchedule(product.eventDate, product.eventTime, nowMillis) }
@@ -5256,7 +5395,6 @@ private fun ProductCard(product: PpvProduct, modifier: Modifier = Modifier, owne
         }
     }
 }
-
 @Composable
 private fun SectionHeader(title: String, subtitle: String, onAction: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
