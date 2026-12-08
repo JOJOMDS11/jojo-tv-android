@@ -1051,8 +1051,8 @@ fun PlayerScreen(
     jojoPlayerEnabled: Boolean = false,
     onFinished: () -> Unit = {},
 ) {
-    @Suppress("NAME_SHADOWING")
-    val jojoPlayerEnabled = true // controles JOJO sempre ativos nas fontes nativas
+    // Respeita a preferência: o player JOJO começa desligado por padrão e pode ser ativado pelo botão azul.
+    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoControlsEnabled) }
     val context = LocalContext.current
     val activity = context as? Activity
     val wasWindowFullscreen = remember(activity) {
@@ -1092,7 +1092,7 @@ fun PlayerScreen(
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
     val finishCallbackNow = rememberUpdatedState(onFinished)
-    val jojoPlayerEnabledNow = rememberUpdatedState(jojoPlayerEnabled)
+    val jojoPlayerEnabledNow = rememberUpdatedState(jojoControlsEnabled)
     var finishNotified by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     var nativePosition by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
     var nativeDuration by remember(grant.sessionToken, grant.url) { mutableStateOf(0L) }
@@ -1348,7 +1348,7 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
-                    KeyEvent.KEYCODE_PROG_GREEN, KeyEvent.KEYCODE_PROG_YELLOW,
+                    KeyEvent.KEYCODE_PROG_GREEN, KeyEvent.KEYCODE_PROG_YELLOW, KeyEvent.KEYCODE_PROG_BLUE,
                 )
                 if (!mine) return@cursorHandler false
                 if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler true
@@ -1389,6 +1389,11 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_PROG_GREEN -> if (event.repeatCount == 0 && !finishNotified) {
                         finishNotified = true
                         finishCallbackNow.value()
+                    }
+                    KeyEvent.KEYCODE_PROG_BLUE -> if (event.repeatCount == 0) {
+                        jojoControlsEnabled = !jojoControlsEnabled
+                        nativeLabel = if (jojoControlsEnabled) "CONTROLES JOJO ATIVADOS" else "CONTROLES PADRÃO ATIVADOS"
+                        nativeKick += 1
                     }
                 }
                 return@cursorHandler true
@@ -1445,10 +1450,11 @@ fun PlayerScreen(
             }
 
             if (blueKey) {
-                val enablingNavigation = !webNavMode
-                setWebNavMode(enablingNavigation)
+                jojoControlsEnabled = !jojoControlsEnabled
+                setWebNavMode(jojoControlsEnabled)
                 transportToast = (transportToast.first + 1) to
-                    if (enablingNavigation) "NAVEGAÇÃO ATIVADA · SETAS ESCOLHEM · OK CONFIRMA" else "NAVEGAÇÃO DESATIVADA"
+                    if (jojoControlsEnabled) "CONTROLES JOJO ATIVADOS · SETAS E OK PARA NAVEGAR"
+                    else "CONTROLES PADRÃO ATIVADOS"
                 return@cursorHandler true
             }
             if (webNavMode) {
@@ -1909,7 +1915,7 @@ fun PlayerScreen(
                     factory = { viewContext ->
                         PlayerView(viewContext).apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                            useController = !jojoPlayerEnabled
+                            useController = !jojoControlsEnabled
                             isFocusable = true
                             isFocusableInTouchMode = true
                             post { requestFocus() }
@@ -2190,12 +2196,12 @@ fun PlayerScreen(
         }
         if (overlaysVisible) {
             androidx.tv.material3.Text(
-                (if (jojoPlayerEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
+                (if (jojoControlsEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
                 color = Color.White,
                 modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
-        if (jojoPlayerEnabled && grant.type == "iframe") {
+        if (jojoControlsEnabled && grant.type == "iframe") {
             androidx.tv.material3.Button(
                 modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
                 onClick = onFinished,
