@@ -527,7 +527,7 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 enriched += extra
             }
         }
-        sortEvents(enriched.filter { it.hasPlayableCatalogVideo() })
+        return sortEvents(enriched.filter { it.hasPlayableCatalogVideo() })
     }
 
     private fun sortEvents(list: List<LibraryEvent>): List<LibraryEvent> =
