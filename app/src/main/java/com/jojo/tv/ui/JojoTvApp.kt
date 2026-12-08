@@ -2393,7 +2393,9 @@ private fun HomeScreen(
         // Recent entries can have an official poster before the archive video is linked.
         events.filter { it.thumbnail.isNotBlank() }
     }
-    val featured = remember(playableWithArtwork) { playableWithArtwork.maxByOrNull { it.date } }
+    val featured = remember(playableWithArtwork) {
+        playableWithArtwork.filter { it.availableVideoSources().isNotEmpty() }.maxByOrNull { it.date }
+    }
     val latestPpv = remember(playableWithArtwork) {
         playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
     }
