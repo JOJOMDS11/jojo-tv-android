@@ -4251,6 +4251,7 @@ private fun WatchScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var shuffleKey by rememberSaveable { mutableStateOf(0) }
+    var lastFeaturedSelection by rememberSaveable { mutableStateOf("") }
     val featured = remember(products, events, query, shuffleKey) {
         val tokens = normalizeSearch(query).split(' ').filter(String::isNotBlank)
         products.mapNotNull { product ->
@@ -4268,9 +4269,15 @@ private fun WatchScreen(
             if (product.watchEnabled && ratedWell && hasVideo && tokens.all { searchable.contains(it) }) {
                 Triple(product, bestWon, bestCage)
             } else null
-        }.distinctBy { it.first.eventId.ifBlank { it.first.id } }
-            .shuffled()
-            .take(5)
+        }.distinctBy { it.first.eventId.ifBlank { it.first.id } }.let { candidates ->
+            val previous = lastFeaturedSelection.split("|").filter(String::isNotBlank).toSet()
+            val fresh = candidates.filterNot { it.first.eventId.ifBlank { it.first.id } in previous }
+            (if (shuffleKey > 0 && fresh.size >= minOf(5, candidates.size)) fresh else candidates)
+                .shuffled().take(5)
+        }
+    }
+    LaunchedEffect(featured) {
+        lastFeaturedSelection = featured.joinToString("|") { it.first.eventId.ifBlank { it.first.id } }
     }
 
     LazyColumn(
