@@ -2816,7 +2816,7 @@ private fun LegendaryScreen(
     // Uma luta individual só é reproduzível como luta se tiver vídeo próprio ou ponto de início no show.
     val playableMatches = remember(matches, eventsByMatch) {
         matches.filter { match ->
-            (match.stars ?: 0.0) >= 4.25 &&
+            ((match.stars ?: 0.0) >= 4.25 || (match.cage ?: 0.0) >= 8.0) &&
                 (match.hasIndividualVideoPlayback() ||
                     (!match.individual && (match.videoShow != null ||
                         eventsByMatch[match.id]?.availableVideoSources()?.isNotEmpty() == true)))
@@ -2834,7 +2834,7 @@ private fun LegendaryScreen(
         playableMatches.mapNotNull { it.date.take(4).toIntOrNull() }.distinct().sortedDescending()
     }
     val ratedMatches = remember(playableMatches, selectedCompany, selectedYear) {
-        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, "WON")
+        filterLegendaryRows(playableMatches, selectedCompany, selectedYear, "TODAS")
     }
     val searchTokens = remember(appliedSearch) {
         normalizeSearch(appliedSearch).split(' ').filter(String::isNotBlank)
@@ -3057,7 +3057,7 @@ private fun LegendaryScreen(
                 }
             } else if (onlyIndividualMatches) {
                 item {
-                    androidx.tv.material3.Text("LUTAS COM VÍDEO · WON ≥ 4,25★", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("LUTAS COM VÍDEO · WON ≥ 4,25★ ou CAGEMATCH ≥ 8/10", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 items(visibleMatches, key = { "legendary-${it.id}" }) { match ->
                     LegendaryFightRow(
