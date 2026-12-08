@@ -4305,7 +4305,7 @@ private fun WatchScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     androidx.tv.material3.Text("PPVs EM DESTAQUE", color = White, fontSize = 31.sp, fontWeight = FontWeight.Bold)
                     androidx.tv.material3.Text(
-                        "PPVs com boas notas, vídeo disponível e acesso liberado nesta conta.",
+                        "PPVs dos seus acessos com lutas bem avaliadas e vídeo cadastrado. A transmissão abre no horário autorizado.",
                         color = Muted, fontSize = 15.sp,
                     )
                 }
@@ -4336,9 +4336,11 @@ private fun WatchScreen(
             if (featured.isEmpty()) {
                 item {
                     EmptyRail(
-                        if (products.isEmpty()) "Nenhum PPV com acesso foi retornado para esta TV. Atualize suas compras ou reconecte a conta."
-                        else "Seus ${products.size} acesso(s) foram carregados, mas ainda não há PPV com luta bem avaliada e vídeo aprovado compatível."
-                        else "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
+                        when {
+                            query.isNotBlank() -> "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
+                            products.isEmpty() -> "Nenhum PPV com acesso foi retornado para esta TV. Atualize suas compras ou reconecte a conta."
+                            else -> "Seus ${products.size} acesso(s) foram carregados, mas ainda não há PPV com luta bem avaliada e vídeo aprovado compatível."
+                        }
                     )
                 }
             } else {
@@ -4356,7 +4358,7 @@ private fun WatchScreen(
                     ) {
                         ProductCard(
                             product, Modifier.width(270.dp), owned = true, live = false,
-                            onClick = { if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) onOpen(it) },
+                            onClick = { selected -> if (product.watchEnabled && ppvCanWatchNow(product, nowMillis)) onOpen(selected) },
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             androidx.tv.material3.Text(product.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
