@@ -3772,7 +3772,11 @@ private fun LibraryScreen(
     // lista aninhada espremida no fim da tela e o D-pad não conseguia descer até eles.
     val listState = rememberLazyListState()
     val hasBrandBlock = selectedCompany != "TODAS" && (brands.isNotEmpty() || !loading)
-    val yearsIndex = if (years.isNotEmpty()) 3 + (if (hasBrandBlock) 1 else 0) else 0
+    // Índice real do bloco de anos: cabeçalho + continuar (quando existe) + busca + empresas + brands.
+    val hasContinueBlock = continueWatchingEvent != null && continueWatchingPosition > 0L
+    val yearsIndex = if (years.isNotEmpty()) {
+        3 + (if (hasContinueBlock) 1 else 0) + (if (hasBrandBlock) 1 else 0)
+    } else 0
     var firstFilterRun by remember { mutableStateOf(true) }
     LaunchedEffect(selectedYear, selectedBrand, onlyPpv) {
         if (firstFilterRun) { firstFilterRun = false; return@LaunchedEffect }
