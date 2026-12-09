@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
@@ -48,6 +50,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -1322,7 +1326,55 @@ fun PlayerScreen(
         }
         webFullscreen = false
     }
-    BackHandler(onBack = { if (webFullscreen) exitWebFullscreen() else onExit() })
+    var showExitConfirm by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
+    BackHandler(onBack = { if (webFullscreen) exitWebFullscreen() else showExitConfirm = true })
+    BackHandler(enabled = showExitConfirm) { showExitConfirm = false }
+    if (showExitConfirm) {
+        Dialog(
+            onDismissRequest = { showExitConfirm = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier.fillMaxWidth(0.72f).clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF171426)).border(2.dp, Color(0xFF9D3B91), RoundedCornerShape(20.dp))
+                    .padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                androidx.tv.material3.Text(
+                    "SAIR DO PLAYER?",
+                    color = Color.White,
+                    fontSize = 25.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                )
+                androidx.tv.material3.Text(
+                    "A transmissão será encerrada e você voltará à JOJO TV. Deseja sair agora?",
+                    color = Color(0xFFCBC5D8),
+                    fontSize = 16.sp,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    androidx.tv.material3.Button(
+                        modifier = Modifier.weight(1f),
+                        onClick = { showExitConfirm = false },
+                    ) {
+                        androidx.tv.material3.Text("CONTINUAR ASSISTINDO")
+                    }
+                    androidx.tv.material3.Button(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showExitConfirm = false
+                            onExit()
+                        },
+                    ) {
+                        androidx.tv.material3.Text("SAIR DO PLAYER")
+                    }
+                }
+            }
+        }
+    }
     DisposableEffect(grant.url) {
         onDispose {
             fullscreenViewHolder[0]?.let { view -> webRootHolder[0]?.removeView(view) }

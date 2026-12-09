@@ -95,6 +95,8 @@ import com.jojo.tv.data.Match
 import com.jojo.tv.data.toFightCardMatch
 import com.jojo.tv.data.LegendarySeenStore
 import com.jojo.tv.data.MemberActivityRepository
+import com.jojo.tv.data.InboxRepository
+import com.jojo.tv.data.InboxMessage
 import com.jojo.tv.data.eventDayKey
 import com.jojo.tv.data.hasStartedAt
 import com.jojo.tv.data.hasEndedAt
@@ -389,7 +391,7 @@ private fun writeLegacyPersonalRatings(
     prefs.edit().putString("jojo_tv_personal_ratings_v1", json.toString()).commit()
 }
 
-private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, ACCOUNT, PREFERENCES, PLAYER_TESTS, PAIR, POST_PLAYBACK }
+private enum class Destination { HOME, NEWS, LIBRARY, STORE, LIVE, EXPLORE, WATCH, MESSAGES, ACCOUNT, PREFERENCES, PLAYER_TESTS, PAIR, POST_PLAYBACK }
 
 @Composable
 fun JojoTvApp() {
@@ -400,6 +402,7 @@ fun JojoTvApp() {
     val updater = remember { AppUpdater(context) }
     val tvPreferences = remember(context) { context.getSharedPreferences("jojo_tv_preferences", Context.MODE_PRIVATE) }
     val activityRepository = remember(context) { MemberActivityRepository(context) }
+    val inboxRepository = remember { InboxRepository() }
     val scope = rememberCoroutineScope()
     val screenStateHolder = rememberSaveableStateHolder()
 
@@ -411,6 +414,11 @@ fun JojoTvApp() {
     }
     var destination by remember { mutableStateOf(if (deviceToken.isNullOrBlank()) Destination.PAIR else Destination.HOME) }
     var playbackReturnDestination by remember { mutableStateOf(Destination.HOME) }
+    var messagesReturnDestination by remember { mutableStateOf(Destination.HOME) }
+    var inboxMessages by remember { mutableStateOf<List<InboxMessage>>(emptyList()) }
+    var inboxUnreadCount by remember { mutableStateOf(0) }
+    var inboxLoading by remember { mutableStateOf(false) }
+    var inboxError by remember { mutableStateOf("") }
     val libraryEvents = remember { mutableStateListOf<LibraryEvent>() }
     val liveScheduleEvents = remember { mutableStateListOf<ScheduledLiveEvent>() }
     val ppvProducts = remember { mutableStateListOf<PpvProduct>() }
@@ -485,6 +493,7 @@ fun JojoTvApp() {
     var fullCatalog by remember { mutableStateOf<List<LibraryEvent>>(emptyList()) }
     var fullCatalogLoading by remember { mutableStateOf(false) }
     var fullCatalogDone by remember { mutableStateOf(false) }
+    var favoriteShows by remember { mutableStateOf<Set<String>>(emptySet()) }
     var favoriteCompanies by remember {
         mutableStateOf(
             tvPreferences.getString("favorite_companies", "WWE,AEW,NJPW,STARDOM")
@@ -516,6 +525,57 @@ fun JojoTvApp() {
         val next = if (company in favoriteCompanies) favoriteCompanies - company else favoriteCompanies + company
         favoriteCompanies = next
         tvPreferences.edit().putString("favorite_companies", next.sorted().joinToString(",")).apply()
+        val token = deviceToken?.takeIf(String::isNotBlank) ?: return
+        scope.launch {
+            runCatching { inboxRepository.savePreferences(token, next, favoriteShows) }
+                .onFailure { inboxError = "Não foi possível sincronizar os favoritos da conta: ${it.message.orEmpty()}" }
+        }
+    }
+
+    suspend fun refreshInboxFor(token: String) {
+        val snapshot = inboxRepository.load(token)
+        if (deviceToken == token) {
+            inboxMessages = snapshot.messages
+            inboxUnreadCount = snapshot.unreadCount
+            inboxError = ""
+            inboxLoading = false
+        }
+    }
+
+    fun refreshInbox() {
+        val token = deviceToken?.takeIf(String::isNotBlank) ?: return
+        scope.launch {
+            inboxLoading = true
+            try { refreshInboxFor(token) }
+            catch (error: Exception) {
+                inboxLoading = false
+                inboxError = error.message ?: "Não foi possível carregar as mensagens."
+            }
+        }
+    }
+
+    fun markInboxMessageRead(messageId: String) {
+        val token = deviceToken?.takeIf(String::isNotBlank) ?: return
+        scope.launch {
+            try {
+                inboxRepository.markRead(token, listOf(messageId))
+                refreshInboxFor(token)
+            } catch (error: Exception) {
+                inboxError = error.message ?: "Não foi possível marcar a mensagem como lida."
+            }
+        }
+    }
+
+    fun markAllInboxRead() {
+        val token = deviceToken?.takeIf(String::isNotBlank) ?: return
+        scope.launch {
+            try {
+                inboxRepository.markRead(token, all = true)
+                refreshInboxFor(token)
+            } catch (error: Exception) {
+                inboxError = error.message ?: "Não foi possível atualizar as mensagens."
+            }
+        }
     }
 
     fun toggleJojoPlayer() {
@@ -1456,6 +1516,38 @@ fun JojoTvApp() {
         }
     }
 
+    LaunchedEffect(deviceToken) {
+        val token = deviceToken?.takeIf(String::isNotBlank)
+        if (token == null) {
+            inboxMessages = emptyList()
+            inboxUnreadCount = 0
+            inboxError = ""
+            favoriteShows = emptySet()
+            return@LaunchedEffect
+        }
+        try {
+            val preferences = inboxRepository.loadPreferences(token)
+            if (preferences.saved) {
+                favoriteCompanies = preferences.companies.map { it.uppercase(Locale.ROOT) }.toSet()
+                favoriteShows = preferences.shows
+                tvPreferences.edit().putString("favorite_companies", favoriteCompanies.sorted().joinToString(",")).apply()
+            } else {
+                inboxRepository.savePreferences(token, favoriteCompanies, favoriteShows)
+            }
+        } catch (error: Exception) {
+            inboxError = "Preferências da conta aguardam sincronização: ${error.message.orEmpty()}"
+        }
+        while (deviceToken == token) {
+            try { refreshInboxFor(token) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                inboxLoading = false
+                inboxError = error.message ?: "Caixa de mensagens temporariamente indisponível."
+            }
+            delay(30_000L)
+        }
+    }
+
     LaunchedEffect(deviceToken, memberNamespace, activitySyncRevision) {
         val token = deviceToken?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
         if (activitySyncMessage.isBlank()) activitySyncMessage = "Sincronizando Já vi e avaliações…"
@@ -1739,8 +1831,13 @@ fun JojoTvApp() {
                 livePpvCount = livePpvCount,
                 liveNowCount = liveNowCount,
                 newStoreCount = newStoreCount,
+                unreadMessageCount = inboxUnreadCount,
                 onNavigate = { target ->
                     if (target == Destination.STORE) markStoreSeen()
+                    if (target == Destination.MESSAGES) {
+                        messagesReturnDestination = destination.takeIf { it != Destination.MESSAGES } ?: Destination.HOME
+                        refreshInbox()
+                    }
                     destination = target
                 },
                 onConnect = {
@@ -1887,6 +1984,16 @@ fun JojoTvApp() {
                     },
                     onOpen = ::playOwnedProduct,
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
+                )
+                Destination.MESSAGES -> MessagesScreen(
+                    messages = inboxMessages,
+                    unreadCount = inboxUnreadCount,
+                    loading = inboxLoading,
+                    error = inboxError,
+                    onRefresh = ::refreshInbox,
+                    onMarkRead = ::markInboxMessageRead,
+                    onMarkAllRead = ::markAllInboxRead,
+                    onBack = { destination = messagesReturnDestination },
                 )
                 Destination.ACCOUNT -> AccountScreen(
                     connected = !deviceToken.isNullOrBlank(),
@@ -2310,6 +2417,7 @@ private fun TopBar(
     livePpvCount: Int,
     liveNowCount: Int,
     newStoreCount: Int,
+    unreadMessageCount: Int,
     onNavigate: (Destination) -> Unit,
     onConnect: () -> Unit,
 ) {
@@ -2354,6 +2462,15 @@ private fun TopBar(
                     FocusAction(label, selected = destination == item, compact = true) { onNavigate(item) }
                 }
             }
+        }
+        if (connected) {
+            FocusAction(
+                "MENSAGENS",
+                selected = destination == Destination.MESSAGES,
+                compact = true,
+                accent = true,
+                badgeText = unreadMessageCount.takeIf { it > 0 }?.let { "(${it.coerceAtMost(99)})" },
+            ) { onNavigate(Destination.MESSAGES) }
         }
         FocusAction(
             "✦ LOJA",
@@ -4797,6 +4914,86 @@ private fun LiveBanner(entry: LiveEntry, position: Int, total: Int, nowMillis: L
 }
 
 @Composable
+private fun MessagesScreen(
+    messages: List<InboxMessage>,
+    unreadCount: Int,
+    loading: Boolean,
+    error: String,
+    onRefresh: () -> Unit,
+    onMarkRead: (String) -> Unit,
+    onMarkAllRead: () -> Unit,
+    onBack: () -> Unit,
+) {
+    fun formattedTime(seconds: Long): String {
+        if (seconds <= 0L) return "Data indisponível"
+        return runCatching {
+            SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale("pt", "BR"))
+                .apply { timeZone = TimeZone.getTimeZone("America/Sao_Paulo") }
+                .format(Date(seconds * 1000L))
+        }.getOrDefault("Data indisponível")
+    }
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 42.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                androidx.tv.material3.Text("MENSAGENS", color = White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                androidx.tv.material3.Text(
+                    "$unreadCount não lida(s) · Caixa sincronizada com o site JOJO Library",
+                    color = Muted, fontSize = 14.sp,
+                )
+            }
+            if (unreadCount > 0) FocusAction("MARCAR TODAS COMO LIDAS", accent = true, compact = true, onClick = onMarkAllRead)
+            FocusAction("ATUALIZAR", compact = true, onClick = onRefresh)
+            FocusAction("VOLTAR", compact = true, onClick = onBack)
+        }
+        if (error.isNotBlank()) StatusLine(error)
+        if (loading && messages.isEmpty()) StatusLine("Carregando sua caixa de mensagens…")
+        if (messages.isEmpty() && !loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.tv.material3.Text("✉", color = Magenta, fontSize = 44.sp)
+                    androidx.tv.material3.Text("Sua caixa está vazia", color = White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    androidx.tv.material3.Text("Quando a JOJO liberar um acesso, publicar uma oferta ou enviar um aviso, ele aparecerá aqui.", color = Muted, fontSize = 15.sp)
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
+            ) {
+                items(messages, key = { it.id }) { message ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(if (message.readAt == null) Color(0xFF282039) else Panel)
+                            .border(if (message.readAt == null) 2.dp else 1.dp, if (message.readAt == null) Magenta else Color(0xFF393149), RoundedCornerShape(14.dp))
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                androidx.tv.material3.Text(message.title, color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (message.readAt == null) androidx.tv.material3.Text("NOVA", color = Magenta, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                            }
+                            androidx.tv.material3.Text(formattedTime(message.createdAt), color = Muted, fontSize = 12.sp)
+                            androidx.tv.material3.Text(message.body, color = White, fontSize = 15.sp, lineHeight = 21.sp)
+                        }
+                        if (message.readAt == null) {
+                            FocusAction("MARCAR LIDA", compact = true, primary = true, onClick = { onMarkRead(message.id) })
+                        } else {
+                            androidx.tv.material3.Text("LIDA", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AccountScreen(
     connected: Boolean,
     purchased: List<PpvProduct>,
@@ -5311,7 +5508,7 @@ private fun TvPreferencesScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 androidx.tv.material3.Text("PREFERÊNCIAS DA TV", color = White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                androidx.tv.material3.Text("Estas escolhas ficam salvas somente neste aparelho, não na sua conta JOJO.", color = Muted, fontSize = 14.sp)
+                androidx.tv.material3.Text("Estas escolhas são sincronizadas com sua conta JOJO e usadas para personalizar a experiência no site e na TV.", color = Muted, fontSize = 14.sp)
             }
             FocusAction("VOLTAR À CONTA", compact = true, onClick = onBack)
         }
