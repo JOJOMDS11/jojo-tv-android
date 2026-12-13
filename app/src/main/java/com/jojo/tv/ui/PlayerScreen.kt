@@ -1396,6 +1396,8 @@ fun PlayerScreen(
     var showExitConfirm by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     BackHandler(onBack = { if (webFullscreen) exitWebFullscreen() else showExitConfirm = true })
     BackHandler(enabled = showExitConfirm) { showExitConfirm = false }
+    var continueActionFocused by remember(grant.sessionToken) { mutableStateOf(false) }
+    var exitActionFocused by remember(grant.sessionToken) { mutableStateOf(false) }
     if (showExitConfirm) {
         Dialog(
             onDismissRequest = { showExitConfirm = false },
@@ -1424,19 +1426,31 @@ fun PlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     androidx.tv.material3.Button(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f)
+                            .onFocusChanged { continueActionFocused = it.isFocused }
+                            .border(
+                                width = if (continueActionFocused) 4.dp else 1.dp,
+                                color = if (continueActionFocused) Color(0xFFFFD400) else Color(0xFF5A526B),
+                                shape = RoundedCornerShape(12.dp),
+                            ),
                         onClick = { showExitConfirm = false },
                     ) {
                         androidx.tv.material3.Text("CONTINUAR ASSISTINDO")
                     }
                     androidx.tv.material3.Button(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f)
+                            .onFocusChanged { exitActionFocused = it.isFocused }
+                            .border(
+                                width = if (exitActionFocused) 4.dp else 1.dp,
+                                color = if (exitActionFocused) Color(0xFFFFD400) else Color(0xFF5A526B),
+                                shape = RoundedCornerShape(12.dp),
+                            ),
                         onClick = {
                             showExitConfirm = false
                             onExit()
                         },
                     ) {
-                        androidx.tv.material3.Text("SAIR DO PLAYER")
+                        androidx.tv.material3.Text("SAIR E VOLTAR À TV")
                     }
                 }
             }
@@ -1936,7 +1950,7 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(12_000, 30_000, 2_500, 5_000)
+                        .setBufferDurationsMs(20_000, 60_000, 4_000, 10_000)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .build()
                     ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
@@ -1958,11 +1972,11 @@ fun PlayerScreen(
                         if (grant.type == "hls" || grant.type == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
-                                    .setTargetOffsetMs(15_000L)
-                                    .setMinOffsetMs(7_000L)
-                                    .setMaxOffsetMs(25_000L)
+                                    .setTargetOffsetMs(30_000L)
+                                    .setMinOffsetMs(20_000L)
+                                    .setMaxOffsetMs(45_000L)
                                     .setMinPlaybackSpeed(0.97f)
-                                    .setMaxPlaybackSpeed(1.03f)
+                                    .setMaxPlaybackSpeed(1.02f)
                                     .build()
                             )
                         }
@@ -2028,12 +2042,15 @@ fun PlayerScreen(
                     player.playWhenReady = true
                     player.play()
                 }
-                LaunchedEffect(player, grant.url) {
+                LaunchedEffect(player, grant.url, jojoControlsEnabled) {
+                    // A barra personalizada só precisa de polling quando está ativa.
+                    // No modo padrão o PlayerView desenha seus próprios controles.
+                    if (!jojoControlsEnabled) return@LaunchedEffect
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
-                        delay(1000L)
+                        delay(1500L)
                     }
                 }
                 LaunchedEffect(player, grant.eventId) {
@@ -2145,6 +2162,7 @@ fun PlayerScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 isFocusable = true
