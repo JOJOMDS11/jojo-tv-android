@@ -8,6 +8,7 @@
 
     <application
         android:allowBackup="false"
+        android:hardwareAccelerated="true"
         android:label="JOJO TV"
         android:icon="@drawable/jojo_tv_icon"
         android:banner="@drawable/jojo_tv_banner"
