@@ -2113,10 +2113,12 @@ fun PlayerScreen(
                     val displayMetrics = context.resources.displayMetrics
                     val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
                     val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
+                    val maxVideoWidth = if (okRuNativePlayback) 1280 else maxDisplayWidth
+                    val maxVideoHeight = if (okRuNativePlayback) 720 else maxDisplayHeight
                     val trackSelector = DefaultTrackSelector(context).apply {
                         setParameters(
                             buildUponParameters()
-                                .setMaxVideoSize(maxDisplayWidth, maxDisplayHeight)
+                                .setMaxVideoSize(maxVideoWidth, maxVideoHeight)
                                 .build()
                         )
                     }
