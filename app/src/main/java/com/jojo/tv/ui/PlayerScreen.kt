@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +78,8 @@ import androidx.media3.ui.PlayerView
 import com.jojo.tv.data.PlaybackGrant
 import com.jojo.tv.data.OkRuStreamResolver
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -1201,7 +1204,9 @@ fun PlayerScreen(
     var okRuResolvedUrl by remember(grant.url) { mutableStateOf("") }
     var okRuResolvedType by remember(grant.url) { mutableStateOf("mp4") }
     var okRuResolvedQuality by remember(grant.url) { mutableStateOf("") }
-    var okRuQualityCap by remember(grant.url) { mutableStateOf(720) }
+    var okRuQualityCap by remember(grant.url) { mutableStateOf(OkRuStreamResolver.AUTO) }
+    var okRuHlsFailed by remember(grant.url) { mutableStateOf(false) }
+    var resumePositionMs by remember(grant.url) { mutableStateOf(grant.startPositionMillis) }
     var showQualityDialog by remember(grant.url) { mutableStateOf(false) }
     var okRuResolving by remember(grant.url) { mutableStateOf(grant.type == "iframe" && isOkRu) }
     var okRuResolveError by remember(grant.url) { mutableStateOf("") }
@@ -1279,10 +1284,15 @@ fun PlayerScreen(
     var nativeLabel by remember(grant.sessionToken, grant.url) { mutableStateOf("") }
     var nativeSpeed by remember(grant.sessionToken, grant.url) { mutableStateOf(1f) }
     val nativePlayerHolder = remember { arrayOfNulls<ExoPlayer>(1) }
+    val seekScope = rememberCoroutineScope()
+    var seekPreview by remember(grant.sessionToken, grant.url) { mutableStateOf<Long?>(null) }
+    val seekJob = remember { arrayOfNulls<Job>(1) }
+    val lastSeekStep = remember { longArrayOf(0L) }
     LaunchedEffect(nativeKick) {
         nativeBarVisible = true
         delay(4000)
         nativeBarVisible = false
+        nativeLabel = ""
     }
     var hintVisible by remember(grant.sessionToken) { mutableStateOf(true) }
     var firstRun by remember(grant.sessionToken) { mutableStateOf(true) }
@@ -1298,13 +1308,13 @@ fun PlayerScreen(
     var transportBarVisible by remember(grant.sessionToken) { mutableStateOf(false) }
     var transportKick by remember(grant.sessionToken) { mutableStateOf(0) }
 
-    LaunchedEffect(grant.url, isOkRu, okRuQualityCap) {
+    LaunchedEffect(grant.url, isOkRu, okRuQualityCap, okRuHlsFailed) {
         if (grant.type != "iframe" || !isOkRu) return@LaunchedEffect
         okRuResolving = true
         okRuResolveError = ""
         try {
             okRuResolvedUrl = ""
-            val resolved = OkRuStreamResolver.resolve(grant.url, okRuQualityCap)
+            val resolved = OkRuStreamResolver.resolve(grant.url, okRuQualityCap, allowHls = !okRuHlsFailed)
             okRuResolvedUrl = resolved.url
             okRuResolvedType = resolved.type
             okRuResolvedQuality = resolved.quality
@@ -1608,8 +1618,13 @@ fun PlayerScreen(
             if (effectivePlaybackType != "iframe") {
                 val exo = nativePlayerHolder[0] ?: return@cursorHandler false
                 val code = event.keyCode
-                // Desligado: deixe o controle padrão do Media3 receber setas/OK. Azul alterna para o player JOJO.
-                if (!jojoControlsEnabled && code != KeyEvent.KEYCODE_PROG_BLUE) return@cursorHandler false
+                if (showQualityDialog && code in setOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+                )) return@cursorHandler false
+                // OK e setas são tratados aqui mesmo quando o modo visual JOJO está desligado.
                 val mine = code in setOf(
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
@@ -1619,20 +1634,54 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_PROG_GREEN, KeyEvent.KEYCODE_PROG_YELLOW, KeyEvent.KEYCODE_PROG_BLUE,
                 )
                 if (!mine) return@cursorHandler false
+                if (event.action == KeyEvent.ACTION_UP) {
+                    if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_MEDIA_REWIND || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                        seekJob[0]?.cancel()
+                        if (seekPreview != null) seekJob[0] = seekScope.launch { delay(350L); seekPreview?.let { exo.seekTo(it) }; seekPreview = null }
+                    }
+                    return@cursorHandler true
+                }
                 if (event.action != KeyEvent.ACTION_DOWN) return@cursorHandler true
+                fun commitSeek() { seekJob[0]?.cancel(); seekPreview?.let { exo.seekTo(it) }; seekPreview = null }
+                fun scheduleSeekCommit() {
+                    seekJob[0]?.cancel()
+                    seekJob[0] = seekScope.launch { delay(1800L); seekPreview?.let { exo.seekTo(it) }; seekPreview = null }
+                }
                 fun seekBy(deltaMs: Long, label: String) {
+                    commitSeek()
                     val duration = exo.duration.takeIf { it > 0L }
                     var target = (exo.currentPosition + deltaMs).coerceAtLeast(0L)
                     if (duration != null) target = target.coerceAtMost((duration - 1000L).coerceAtLeast(0L))
-                    exo.seekTo(target)
-                    nativeLabel = label
-                    nativeKick += 1
+                    exo.seekTo(target); nativeLabel = label; nativeKick += 1
+                }
+                val direction = when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> -1L
+                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> 1L
+                    else -> 0L
+                }
+                if (direction != 0L) {
+                    if (!exo.isCurrentMediaItemSeekable) return@cursorHandler true
+                    if (event.repeatCount == 0 || event.eventTime - lastSeekStep[0] >= 220L) {
+                        val held = (event.eventTime - event.downTime).coerceAtLeast(0L)
+                        val stepMs = when { event.repeatCount == 0 -> 10_000L; held < 2_000L -> 5_000L; held < 4_000L -> 15_000L; held < 7_000L -> 30_000L; else -> 60_000L }
+                        lastSeekStep[0] = event.eventTime
+                        val end = exo.duration.takeIf { it > 0L }?.let { (it - 1000L).coerceAtLeast(0L) } ?: Long.MAX_VALUE
+                        val target = ((seekPreview ?: exo.currentPosition) + direction * stepMs).coerceIn(0L, end)
+                        seekPreview = target
+                        nativeLabel = (if (direction < 0L) "⏪ " else "⏩ ") + formatClock((target / 1000L).toInt())
+                        nativeKick += 1
+                    }
+                    scheduleSeekCommit()
+                    return@cursorHandler true
                 }
                 val step = 10_000L * (1 + (event.repeatCount / 4).coerceAtMost(5))
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
                         if (event.repeatCount == 0) {
-                            val willPlay = !exo.isPlaying
+                            commitSeek()
+                            val ended = exo.playbackState == Player.STATE_ENDED
+                            val willPlay = ended || !exo.playWhenReady
+                            if (ended) exo.seekTo(0L)
                             if (willPlay) exo.play() else exo.pause()
                             nativeLabel = if (willPlay) "▶ Reproduzindo" else "⏸ Pausado"
                             nativeKick += 1
@@ -1643,7 +1692,7 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seekBy(step, "⏩ +" + step / 1000L + "s")
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> seekBy(300_000L, "⏩ +5 min")
                     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> seekBy(-300_000L, "⏪ −5 min")
-                    KeyEvent.KEYCODE_DPAD_UP -> nativeKick += 1
+                    KeyEvent.KEYCODE_DPAD_UP -> if (okRuNativePlayback) showQualityDialog = true else nativeKick += 1
                     KeyEvent.KEYCODE_DPAD_DOWN -> nativeBarVisible = false
                     KeyEvent.KEYCODE_PROG_YELLOW -> if (event.repeatCount == 0) {
                         val speeds = listOf(1f, 1.25f, 1.5f, 2f)
@@ -2116,8 +2165,9 @@ fun PlayerScreen(
                     val displayMetrics = context.resources.displayMetrics
                     val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
                     val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
-                    val maxVideoWidth = if (okRuNativePlayback) 1280 else maxDisplayWidth
-                    val maxVideoHeight = if (okRuNativePlayback) 720 else maxDisplayHeight
+                    val okRuMaxHeight = if (okRuQualityCap == OkRuStreamResolver.AUTO) 720 else okRuQualityCap
+                    val maxVideoHeight = if (okRuNativePlayback) okRuMaxHeight else maxDisplayHeight
+                    val maxVideoWidth = if (okRuNativePlayback) (okRuMaxHeight * 16 / 9) else maxDisplayWidth
                     val trackSelector = DefaultTrackSelector(context).apply {
                         setParameters(
                             buildUponParameters()
@@ -2172,7 +2222,7 @@ fun PlayerScreen(
                             )
                         }
                         setMediaItem(itemBuilder.build())
-                        if (grant.startPositionMillis > 0L) seekTo(grant.startPositionMillis)
+                        if (resumePositionMs > 0L) seekTo(resumePositionMs)
                         prepare()
                         playWhenReady = true
                         play()
@@ -2223,6 +2273,15 @@ fun PlayerScreen(
                         override fun onPlayerError(error: PlaybackException) {
                             nativeBuffering = false
                             if (okRuNativePlayback) {
+                                if (okRuResolvedType == "hls" && !okRuHlsFailed) {
+                                    resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+                                    okRuHlsFailed = true
+                                    okRuResolvedUrl = ""
+                                    nativeError = ""
+                                    nativeLabel = "HLS falhou · tentando MP4…"
+                                    transportToast = (transportToast.first + 1) to "HLS falhou · tentando MP4"
+                                    return
+                                }
                                 okRuResolveError = error.localizedMessage ?: "Falha ao reproduzir o arquivo direto."
                                 okRuResolvedUrl = ""
                                 nativeError = "O fluxo direto do OK.ru falhou. Voltando ao player incorporado."
@@ -2320,7 +2379,7 @@ fun PlayerScreen(
                     factory = { viewContext ->
                         PlayerView(viewContext).apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                            useController = !jojoControlsEnabled
+                            useController = false
                             isFocusable = true
                             isFocusableInTouchMode = true
                             post { requestFocus() }
@@ -2332,10 +2391,10 @@ fun PlayerScreen(
                     },
                     update = {
                         it.player = player
-                        it.useController = !jojoControlsEnabled
+                        it.useController = false
                     },
                 )
-                if (jojoControlsEnabled && (nativeBarVisible || !nativeIsPlaying)) {
+                if (nativeBarVisible || !nativeIsPlaying) {
                     androidx.tv.material3.Text(
                         grant.title,
                         color = Color.White, fontSize = 20.sp, maxLines = 1,
@@ -2347,7 +2406,7 @@ fun PlayerScreen(
                             modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
                             onClick = { showQualityDialog = true },
                         ) {
-                            androidx.tv.material3.Text("QUALIDADE · ${okRuResolvedQuality.ifBlank { "720p" }}")
+                            androidx.tv.material3.Text("QUALIDADE · ${okRuResolvedQuality.ifBlank { "Automático" }}")
                         }
                     }
                     Column(
@@ -2355,7 +2414,7 @@ fun PlayerScreen(
                             .background(Color(0xE6080812), RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 14.dp),
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
                     ) {
-                        val elapsed = (nativePosition / 1000L).toInt()
+                        val elapsed = ((seekPreview ?: nativePosition) / 1000L).toInt()
                         val total = (nativeDuration / 1000L).toInt()
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.tv.material3.Text(
@@ -2375,7 +2434,7 @@ fun PlayerScreen(
                                         .background(Color(0x55FFFFFF), RoundedCornerShape(5.dp))
                                 )
                                 Box(
-                                    Modifier.fillMaxWidth((nativePosition.toFloat() / nativeDuration).coerceIn(0.01f, 1f)).fillMaxHeight()
+                                    Modifier.fillMaxWidth(((seekPreview ?: nativePosition).toFloat() / nativeDuration).coerceIn(0.01f, 1f)).fillMaxHeight()
                                         .background(Color(0xFFE72ABF), RoundedCornerShape(5.dp))
                                 )
                             }
@@ -2399,17 +2458,19 @@ fun PlayerScreen(
                                 "O OK.ru só oferece as resoluções disponíveis para este vídeo.",
                                 color = Color(0xFFCBC5D8), fontSize = 14.sp,
                             )
-                            listOf(360, 480, 720, 1080).forEach { height ->
+                            listOf(OkRuStreamResolver.AUTO, 360, 480, 720, 1080).forEach { height ->
                                 androidx.tv.material3.Button(
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
+                                        resumePositionMs = nativePlayerHolder[0]?.currentPosition?.coerceAtLeast(0L) ?: resumePositionMs
                                         showQualityDialog = false
+                                        okRuHlsFailed = false
                                         okRuQualityCap = height
-                                        nativeLabel = "Trocando para até ${height}p…"
+                                        nativeLabel = if (height == OkRuStreamResolver.AUTO) "Voltando ao modo automático…" else "Trocando para até ${height}p…"
                                     },
                                 ) {
                                     androidx.tv.material3.Text(
-                                        (if (okRuQualityCap == height) "✓ " else "") + "${height}p"
+                                        (if (okRuQualityCap == height) "✓ " else "") + if (height == OkRuStreamResolver.AUTO) "Automático" else "${height}p"
                                     )
                                 }
                             }

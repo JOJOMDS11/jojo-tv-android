@@ -22,6 +22,7 @@ data class OkRuResolvedStream(
  */
 object OkRuStreamResolver {
     const val ORIGIN = "https://ok.ru"
+    const val AUTO = 0
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -35,7 +36,11 @@ object OkRuStreamResolver {
             .build()
     }
 
-    suspend fun resolve(sourceUrl: String, maxHeight: Int = 720): OkRuResolvedStream = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        sourceUrl: String,
+        maxHeight: Int = AUTO,
+        allowHls: Boolean = true,
+    ): OkRuResolvedStream = withContext(Dispatchers.IO) {
         val videoId = Regex("""/video(?:embed)?/(\d{8,})(?:[-/?]|$)""", RegexOption.IGNORE_CASE)
             .find(sourceUrl)?.groupValues?.getOrNull(1)
             ?: throw IOException("O link do OK.ru não contém um ID de vídeo reconhecido.")
@@ -87,20 +92,17 @@ object OkRuStreamResolver {
 
         val data = metadata ?: throw IOException("O OK.ru não entregou os metadados do vídeo.")
         val variants = parseVariants(data)
-        val chosen = selectPreferredVariant(variants, maxHeight)
+        val hls = selectHlsUrl(data)
+        if (maxHeight == AUTO && allowHls && hls != null) return@withContext OkRuResolvedStream(hls, "hls", "AUTO · HLS adaptativo")
+        val chosen = if (maxHeight == AUTO) selectAutoVariant(variants) else selectPreferredVariant(variants, maxHeight)
         if (chosen != null) {
             val safeUrl = normalizeMediaUrl(chosen.url)
             val host = runCatching { URI(safeUrl).host.orEmpty() }.getOrDefault("")
-            if (!safeUrl.startsWith("https://") || host.isBlank()) {
-                throw IOException("O OK.ru retornou um endereço de vídeo inválido.")
-            }
-            return@withContext OkRuResolvedStream(safeUrl, "mp4", chosen.name.uppercase() + " · " + chosen.height + "p")
+            if (!safeUrl.startsWith("https://") || host.isBlank()) throw IOException("O OK.ru retornou um endereço de vídeo inválido.")
+            val prefix = if (maxHeight == AUTO) "AUTO · " else ""
+            return@withContext OkRuResolvedStream(safeUrl, "mp4", prefix + chosen.name.uppercase() + " · " + chosen.height + "p")
         }
-
-        val hls = normalizeMediaUrl(data.optString("hlsManifestUrl").ifBlank { data.optString("ondemandHls") })
-        if (hls.startsWith("https://") && runCatching { URI(hls).host }.getOrNull() != null) {
-            return@withContext OkRuResolvedStream(hls, "hls", "HLS adaptativo")
-        }
+        if (allowHls && hls != null) return@withContext OkRuResolvedStream(hls, "hls", "HLS adaptativo")
 
         throw IOException("O OK.ru não publicou uma variante MP4 ou HLS reproduzível.")
     }
@@ -209,6 +211,16 @@ object OkRuStreamResolver {
             else -> Regex("""(\d{3,4})p?""").matchEntire(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         }
     }
+
+    internal fun selectAutoVariant(variants: List<OkRuVideoVariant>): OkRuVideoVariant? {
+        if (variants.isEmpty()) return null
+        return variants.filter { it.height <= 480 }.maxByOrNull { it.height } ?: variants.minByOrNull { it.height }
+    }
+
+    internal fun selectHlsUrl(metadata: JSONObject): String? =
+        listOf("hlsManifestUrl", "hlsMasterPlaylistUrl", "ondemandHls").asSequence()
+            .map { normalizeMediaUrl(metadata.optString(it)) }
+            .firstOrNull { url -> url.startsWith("https://") && !runCatching { URI(url).host }.getOrNull().isNullOrBlank() }
 
     internal fun selectPreferredVariant(variants: List<OkRuVideoVariant>, maxHeight: Int = 720): OkRuVideoVariant? {
         if (variants.isEmpty()) return null
