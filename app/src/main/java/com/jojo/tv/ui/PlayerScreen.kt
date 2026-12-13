@@ -91,84 +91,132 @@ private const val OVERLAY_JS = """
 (function (hide, focusIt) {
   var w = window;
   var S = w.__jojoOverlay;
-  var norm = function (t) { return (t || '').replace(/\s+/g, ' ').trim(); };
-  var re = /^player\s*(->|\u2192|\u203a|\u00bb|:)/i;
-  var findTargets = function () {
-    var out = [];
-    if (!document.body) return out;
+  var norm = function (t) { return (t || '').replace(/\\s+/g, ' ').trim(); };
+  var re = /^player\\s*(->|\\u2192|\\u203a|\\u00bb|:)/i;
+  var props = ['visibility', 'opacity', 'pointer-events'];
+
+  function okBox(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    var r = el.getBoundingClientRect();
     var vw = w.innerWidth || document.documentElement.clientWidth;
     var vh = w.innerHeight || document.documentElement.clientHeight;
-    var okBox = function (el) {
-      var r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && r.width <= vw * 0.6 && r.height <= vh * 0.35 && r.top <= vh * 0.4 && r.left >= vw * 0.3;
-    };
-    var all = document.body.getElementsByTagName('*');
-    var cands = [];
-    for (var i = 0; i < all.length; i++) {
-      var el = all[i], tag = el.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'VIDEO' || tag === 'OPTION') continue;
-      if (el.children.length > 8) continue;
+    return r.width > 0 && r.height > 0 && r.width <= vw * 0.6 &&
+      r.height <= vh * 0.35 && r.top <= vh * 0.4 && r.left >= vw * 0.3;
+  }
+
+  // Examina somente o nó recém-adicionado e seus descendentes. A versão anterior
+  // varria o DOM inteiro após cada mutação do player, competindo com a decodificação.
+  function findTargets(root) {
+    var out = [], candidates = [];
+    function inspect(el) {
+      if (!el || el.nodeType !== 1) return;
+      var tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' ||
+          tag === 'VIDEO' || tag === 'OPTION' || el.children.length > 8) return;
       var txt = norm(el.textContent);
-      if (!txt || txt.length > 120 || !re.test(txt)) continue;
-      if (okBox(el)) cands.push(el);
+      if (txt && txt.length <= 120 && re.test(txt) && okBox(el)) candidates.push(el);
     }
-    var sels = document.querySelectorAll('select');
-    for (var j = 0; j < sels.length; j++) {
-      var opts = norm(sels[j].textContent);
-      if (/player\s*\d/i.test(opts) && okBox(sels[j])) {
-        var host = sels[j].parentElement;
-        cands.push(host && re.test(norm(host.textContent)) && okBox(host) ? host : sels[j]);
+    inspect(root);
+    if (root && root.querySelectorAll) {
+      var all = root.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) inspect(all[i]);
+      var sels = root.querySelectorAll('select');
+      for (var j = 0; j < sels.length; j++) {
+        var opts = norm(sels[j].textContent);
+        if (/player\\s*\\d/i.test(opts) && okBox(sels[j])) {
+          var host = sels[j].parentElement;
+          if (host && re.test(norm(host.textContent)) && okBox(host)) candidates.push(host);
+          else candidates.push(sels[j]);
+        }
       }
     }
-    cands.forEach(function (el) {
-      var inner = cands.some(function (o) { return o !== el && o.contains(el); });
+    candidates.forEach(function (el) {
+      var inner = candidates.some(function (other) { return other !== el && other.contains(el); });
       if (!inner && out.indexOf(el) < 0) out.push(el);
     });
     return out;
-  };
-  var props = ['visibility', 'opacity', 'pointer-events'];
-  var applyHide = function () {
-    if (!S.hidden) return;
-    findTargets().forEach(function (el) {
+  }
+
+  function applyHide(root) {
+    if (!S || !S.hidden) return;
+    findTargets(root).forEach(function (el) {
       if (el.__jojoHidden) return;
       el.__jojoHidden = true;
-      el.__jojoPrev = props.map(function (p) { return el.style.getPropertyValue(p); });
+      el.__jojoPrev = props.map(function (prop) { return el.style.getPropertyValue(prop); });
       el.style.setProperty('visibility', 'hidden', 'important');
       el.style.setProperty('opacity', '0', 'important');
       el.style.setProperty('pointer-events', 'none', 'important');
       S.nodes.push(el);
     });
-  };
-  var restore = function () {
+  }
+
+  function restore() {
+    if (!S) return [];
     var nodes = S.nodes;
     S.nodes = [];
     nodes.forEach(function (el) {
-      props.forEach(function (p, k) {
-        var v = el.__jojoPrev ? el.__jojoPrev[k] : '';
-        if (v) el.style.setProperty(p, v); else el.style.removeProperty(p);
+      props.forEach(function (prop, index) {
+        var value = el.__jojoPrev ? el.__jojoPrev[index] : '';
+        if (value) el.style.setProperty(prop, value);
+        else el.style.removeProperty(prop);
       });
       el.__jojoHidden = false;
     });
     return nodes;
-  };
-  if (!S) {
-    S = w.__jojoOverlay = { hidden: false, nodes: [], timer: 0 };
-    new MutationObserver(function () {
-      if (!S.hidden) return;
-      clearTimeout(S.timer);
-      S.timer = setTimeout(applyHide, 300);
-    }).observe(document.documentElement, { childList: true, subtree: true });
   }
+
+  if (!S) {
+    S = w.__jojoOverlay = { hidden: false, nodes: [], timer: 0, pending: [] };
+    if (document.documentElement && typeof MutationObserver !== 'undefined') {
+      new MutationObserver(function (records) {
+        if (!S.hidden) return;
+        for (var i = 0; i < records.length; i++) {
+          var record = records[i];
+          if (record.type !== 'childList') continue;
+          for (var j = 0; j < record.addedNodes.length; j++) {
+            var node = record.addedNodes[j];
+            var candidate = node && node.nodeType === 1 ? node : record.target;
+            if (!candidate || candidate.nodeType !== 1 ||
+                candidate === document.body || candidate === document.documentElement) continue;
+            if ((!node || node.nodeType !== 1) && candidate.children.length > 8) continue;
+            if (S.pending.indexOf(candidate) < 0) S.pending.push(candidate);
+          }
+        }
+        if (!S.pending.length || S.timer) return;
+        S.timer = w.setTimeout(function () {
+          S.timer = 0;
+          var batch = S.pending.splice(0, 80);
+          for (var k = 0; k < batch.length; k++) {
+            applyHide(batch[k]);
+            var parent = batch[k].parentElement;
+            if (parent && parent.children.length <= 8) applyHide(parent);
+          }
+          if (S.pending.length && !S.timer) {
+            S.timer = w.setTimeout(function () {
+              S.timer = 0;
+              var rest = S.pending.splice(0, 80);
+              for (var n = 0; n < rest.length; n++) applyHide(rest[n]);
+            }, 180);
+          }
+        }, 180);
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  }
+
   S.hidden = !!hide;
-  if (S.hidden) {
-    applyHide();
-  } else {
+  if (S.hidden) applyHide(document.body);
+  else {
     var back = restore();
     if (focusIt) {
       for (var n = 0; n < back.length; n++) {
         if (!back[n].isConnected) continue;
-        var f = back[n].matches('select,button,a[href],input,[tabindex]') ? back[n] : back[n].querySelector('select,button,a[href],input,[tabindex]');
-        if (f && f.focus) { f.focus({ preventScroll: true }); break; }
+        var focusTarget = back[n].matches('select,button,a[href],input,[tabindex]')
+          ? back[n]
+          : back[n].querySelector('select,button,a[href],input,[tabindex]');
+        if (focusTarget && focusTarget.focus) {
+          focusTarget.focus({ preventScroll: true });
+          break;
+        }
       }
     }
   }
@@ -480,6 +528,41 @@ private const val TRANSPORT_JS = """
 """
 
 /** Procura o botão de play (ou o próprio vídeo) e devolve "x,y,larguraViewport,alturaViewport" em px CSS. */
+private const val TRANSPORT_INFO_JS = """
+(function () {
+  // Barra de progresso consulta apenas os elementos <video> conhecidos. Não precisa
+  // redescobrir iframes e shadow roots a cada segundo enquanto a barra está visível.
+  var docs = [document], seen = [];
+  while (docs.length && seen.length < 12) {
+    var doc = docs.shift();
+    if (!doc || seen.indexOf(doc) >= 0) continue;
+    seen.push(doc);
+    var frames = doc.querySelectorAll ? doc.querySelectorAll('iframe') : [];
+    for (var i = 0; i < frames.length; i++) {
+      try {
+        if (frames[i].contentDocument && frames[i].contentDocument.documentElement) docs.push(frames[i].contentDocument);
+      } catch (_) {}
+    }
+  }
+  var chosen = null, bestArea = -1;
+  for (var d = 0; d < seen.length; d++) {
+    var videos = seen[d].querySelectorAll ? seen[d].querySelectorAll('video') : [];
+    for (var j = 0; j < videos.length; j++) {
+      var video = videos[j], rect = video.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 45) continue;
+      var style = (video.ownerDocument.defaultView || window).getComputedStyle(video);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) === 0) continue;
+      var area = rect.width * rect.height;
+      if (area > bestArea) { chosen = video; bestArea = area; }
+    }
+  }
+  if (!chosen) return 'none';
+  var duration = isFinite(chosen.duration) ? Math.round(chosen.duration) : 0;
+  return 'info:' + Math.round(chosen.currentTime || 0) + ':' + duration + ':' +
+    (chosen.paused ? 1 : 0) + ':' + chosen.readyState;
+})();
+"""
+
 private const val FIND_PLAY_JS = """
 (function () {
   var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
@@ -525,17 +608,13 @@ private const val BILIBILI_NAV_JS = """
 
   function roots() {
     var out = [document], seen = [];
-    while (out.length && seen.length < 40) {
+    while (out.length && seen.length < 24) {
       var root = out.shift();
       if (!root || seen.indexOf(root) >= 0) continue;
       seen.push(root);
-      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el.shadowRoot) out.push(el.shadowRoot);
-        if (el.tagName === 'IFRAME') {
-          try { if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument); } catch (_) {}
-        }
+      var frames = root.querySelectorAll ? root.querySelectorAll('iframe') : [];
+      for (var i = 0; i < frames.length; i++) {
+        try { if (frames[i].contentDocument && frames[i].contentDocument.documentElement) out.push(frames[i].contentDocument); } catch (_) {}
       }
     }
     return seen;
@@ -699,12 +778,11 @@ private const val WEB_PLAYER_NAV_JS = """
   var w=window, S=w.__jojoUniversalNav||(w.__jojoUniversalNav={active:null,styles:[]});
   function roots(){
     var out=[document],seen=[];
-    while(out.length&&seen.length<32){
+    while(out.length&&seen.length<24){
       var root=out.shift(); if(!root||seen.indexOf(root)>=0)continue; seen.push(root);
-      var nodes=root.querySelectorAll?root.querySelectorAll('*'):[];
-      for(var i=0;i<nodes.length;i++){
-        var el=nodes[i]; if(el.shadowRoot)out.push(el.shadowRoot);
-        if(el.tagName==='IFRAME'){try{if(el.contentDocument&&el.contentDocument.documentElement)out.push(el.contentDocument);}catch(_){}}
+      var frames=root.querySelectorAll?root.querySelectorAll('iframe'):[];
+      for(var i=0;i<frames.length;i++){
+        try{if(frames[i].contentDocument&&frames[i].contentDocument.documentElement)out.push(frames[i].contentDocument);}catch(_){}
       }
     } return seen;
   }
@@ -799,19 +877,17 @@ private const val OKRU_QUALITY_NAV_JS = """
 
   function roots() {
     var out = [document], seen = [];
-    while (out.length && seen.length < 40) {
+    while (out.length && seen.length < 24) {
       var root = out.shift();
       if (!root || seen.indexOf(root) >= 0) continue;
       seen.push(root);
-      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el.shadowRoot) out.push(el.shadowRoot);
-        if (el.tagName === 'IFRAME') {
-          try {
-            if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument);
-          } catch (_) {}
-        }
+      // Procura somente documentos same-origin dentro de iframes. A navegação por
+      // controle não precisa enumerar todos os elementos da página a cada tecla.
+      var frames = root.querySelectorAll ? root.querySelectorAll('iframe') : [];
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          if (frames[i].contentDocument && frames[i].contentDocument.documentElement) out.push(frames[i].contentDocument);
+        } catch (_) {}
       }
     }
     return seen;
@@ -866,7 +942,7 @@ private const val OKRU_QUALITY_NAV_JS = """
       if (!root.querySelectorAll) return;
       var nodes = root.querySelectorAll(
         'button,a[href],[role="menuitem"],[role="option"],[role="radio"],[tabindex],li,' +
-        '[class*="quality"],[class*="resolution"],[class*="option"],[class*="item"],div,span'
+        '[class*="quality"],[class*="resolution"],[class*="option"],[class*="item"]'
       );
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i], text = label(el);
@@ -1138,7 +1214,7 @@ fun PlayerScreen(
 
     // Lê posição/estado do vídeo da página e atualiza a barra própria. kick = true reinicia o tempo de exibição.
     fun refreshTransportBar(web: WebView, kick: Boolean) {
-        web.evaluateJavascript(transportScript("info")) { raw ->
+        web.evaluateJavascript(TRANSPORT_INFO_JS) { raw ->
             val parts = raw?.trim('"').orEmpty().split(':')
             if (parts.size == 5 && parts[0] == "info") {
                 val paused = parts[3] == "1"
@@ -1869,7 +1945,7 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(20_000, 60_000, 2_500, 8_000)
+                        .setBufferDurationsMs(12_000, 30_000, 2_500, 5_000)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .build()
                     ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
@@ -1966,7 +2042,7 @@ fun PlayerScreen(
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
-                        delay(500L)
+                        delay(1000L)
                     }
                 }
                 LaunchedEffect(player, grant.eventId) {
@@ -2331,11 +2407,12 @@ fun PlayerScreen(
             androidx.tv.material3.Text(
                 transportToast.second,
                 color = Color.White,
-                fontSize = if (transportToast.second.startsWith("diag ")) 14.sp else 22.sp,
-                maxLines = if (transportToast.second.startsWith("diag ")) 8 else 2,
+                fontSize = if (transportToast.second.startsWith("diag ")) 11.sp else 14.sp,
+                maxLines = if (transportToast.second.startsWith("diag ")) 4 else 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.92f)
-                    .background(Color(0xF2080812), RoundedCornerShape(14.dp)).padding(horizontal = 20.dp, vertical = 16.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(0.68f).padding(top = 56.dp)
+                    .background(Color(0xE6080812), RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 9.dp),
             )
         }
         if (hintVisible || pointerMode || bilibiliNavMode || okRuNavMode || webNavMode) {
