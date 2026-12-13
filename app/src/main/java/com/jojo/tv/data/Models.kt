@@ -243,6 +243,8 @@ data class PlaybackGrant(
     val eventDate: String = "",
     val matchId: String = "",
     val matchTitle: String = "",
+    /** "jojo" usa a camada de controle unificada; "provider" deixa o controle original do site. */
+    val playerMode: String = "jojo",
 )
 
 data class ApiResult<T>(val value: T? = null, val error: String? = null) {
