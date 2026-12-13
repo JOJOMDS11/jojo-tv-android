@@ -28,7 +28,7 @@ class OkRuStreamResolverTest {
     }
 
     @Test
-    fun automaticModePrefers480pOrLowerAndFallsBackToSmallestAvailable() {
+    fun automaticModePrefers480pAndNeverChoosesLowerWhen480pExists() {
         val preferred = OkRuStreamResolver.selectAutoVariant(listOf(
             OkRuVideoVariant("hd", "https://cdn.example/hd.mp4", 720),
             OkRuVideoVariant("sd", "https://cdn.example/sd.mp4", 480),
@@ -36,8 +36,16 @@ class OkRuStreamResolverTest {
         ))
         assertEquals("sd", preferred?.name)
         assertEquals(480, preferred?.height)
-        val fallback = OkRuStreamResolver.selectAutoVariant(listOf(OkRuVideoVariant("hd", "https://cdn.example/hd.mp4", 720)))
-        assertEquals("hd", fallback?.name)
+        val fallbackAbove480 = OkRuStreamResolver.selectAutoVariant(listOf(
+            OkRuVideoVariant("hd", "https://cdn.example/hd.mp4", 720),
+            OkRuVideoVariant("low", "https://cdn.example/low.mp4", 360),
+        ))
+        assertEquals(720, fallbackAbove480?.height)
+        val fallbackBelow480 = OkRuStreamResolver.selectAutoVariant(listOf(
+            OkRuVideoVariant("low", "https://cdn.example/low.mp4", 360),
+            OkRuVideoVariant("mobile", "https://cdn.example/mobile.mp4", 144),
+        ))
+        assertEquals(360, fallbackBelow480?.height)
     }
 
     @Test
