@@ -1245,7 +1245,7 @@ fun PlayerScreen(
     }
     // A escolha feita no popout vale para esta reprodução; o modo JOJO é o padrão.
     var jojoControlsEnabled by remember(grant.sessionToken) {
-        mutableStateOf(grant.playerMode != "provider" && (grant.playerMode == "jojo" || jojoPlayerEnabled || isBilibili))
+        mutableStateOf(grant.playerMode != "provider")
     }
     // Diagnósticos/controles extras ficam ocultos até o usuário ativá-los.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(false) }
