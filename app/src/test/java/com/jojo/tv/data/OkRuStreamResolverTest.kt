@@ -40,13 +40,13 @@ class OkRuStreamResolverTest {
     }
 
     @Test
-    fun usesLowestQualityWhenAllVariantsExceed720p() {
+    fun refusesVariantsAbove720pWhenNoCompatibleRenditionExists() {
         val selected = OkRuStreamResolver.selectPreferredVariant(
             listOf(
                 OkRuVideoVariant("ultra", "https://cdn.example/ultra.mp4", 2160),
                 OkRuVideoVariant("full", "https://cdn.example/full.mp4", 1080),
             )
         )
-        assertEquals("full", selected?.name)
+        org.junit.Assert.assertEquals(null, selected)
     }
 }
