@@ -518,6 +518,9 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
     }
 
     private fun schedulePosterFallback(id: String, title: String, date: String = ""): String = when {
+        (id.contains("nxt-tlc-2026", ignoreCase = true) ||
+            (title.contains("NXT TLC", true) && date == "2026-12-12")) ->
+            "https://www.wwe.com/f/styles/wwe_16_9_xl/public/2026/12/20261212_NXTTLC26_FC.jpg"
         (id.contains("raw", ignoreCase = true) || title.contains("Raw", true)) && date == "2026-12-07" ->
             "https://www.wwe.com/f/styles/wwe_16_9_xl/public/2026/12/20261207_RAW_feed.jpg"
         id.contains("finalbattle", ignoreCase = true) || (title.contains("Final Battle", true) && (date.startsWith("2026") || id.contains("2026"))) ->
