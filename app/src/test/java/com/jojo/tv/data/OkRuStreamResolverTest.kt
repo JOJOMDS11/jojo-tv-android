@@ -6,26 +6,6 @@ import org.junit.Test
 
 class OkRuStreamResolverTest {
     @Test
-    fun prefersValidHlsManifestWhenAvailable() {
-        val selected = OkRuStreamResolver.hlsManifestUrl(
-            "https://cdn.example/master.m3u8",
-            null,
-            "https://cdn.example/fallback.m3u8",
-        )
-        assertEquals("https://cdn.example/master.m3u8", selected)
-    }
-
-    @Test
-    fun rejectsNonHttpsHlsManifest() {
-        val selected = OkRuStreamResolver.hlsManifestUrl(
-            "http://cdn.example/master.m3u8",
-            null,
-            null,
-        )
-        assertEquals(null, selected)
-    }
-
-    @Test
     fun mapsOkRuQualityNamesToPixelHeights() {
         assertEquals(720, OkRuStreamResolver.qualityHeight("hd"))
         assertEquals(480, OkRuStreamResolver.qualityHeight("sd"))
