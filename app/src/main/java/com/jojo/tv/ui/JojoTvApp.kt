@@ -3244,6 +3244,7 @@ private fun LegendaryScreen(
         if (!connected) {
             item { EmptyRail("Conecte esta TV à sua conta JOJO Library para consultar as lutas em destaque.") }
         } else {
+            if (loading && matches.isEmpty()) item { LoadingRail(progress.ifBlank { "lutas em destaque" }, true) }
             item {
                 androidx.tv.material3.Text("PESQUISAR LUTADOR OU LUTA", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Row(
