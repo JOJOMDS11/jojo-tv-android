@@ -1251,7 +1251,7 @@ fun PlayerScreen(
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(false) }
     val playerModeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(grant.sessionToken) {
-        if (!jojoControlsEnabled) {
+        if (!jojoControlsEnabled && grant.playerMode != "provider") {
             delay(1200)
             runCatching { playerModeFocusRequester.requestFocus() }
         }
@@ -1342,7 +1342,8 @@ fun PlayerScreen(
     }
     // Avança/volta o vídeo da página e mostra a barra (usado no modo azul quando nenhum botão está em foco).
     fun seekWithBar(web: WebView, direction: Int, repeatCount: Int) {
-        val step = 10 * (1 + (repeatCount / 4).coerceAtMost(5)) * direction
+        val seekSeconds = intArrayOf(10, 15, 20, 30, 45, 60, 90, 120)
+        val step = seekSeconds[(repeatCount / 3).coerceIn(0, seekSeconds.lastIndex)] * direction
         web.evaluateJavascript(transportScript("seek", step)) { raw ->
             if (raw?.trim('"').orEmpty().startsWith("seek-requested:")) refreshTransportBar(web, kick = true)
         }
