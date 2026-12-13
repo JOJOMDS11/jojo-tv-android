@@ -416,6 +416,69 @@ private const val TRANSPORT_JS = """
       return 'info:' + Math.round(cv.currentTime || 0) + ':' + (isFinite(cv.duration) ? Math.round(cv.duration) : 0) + ':' + (cv.paused ? 1 : 0) + ':' + cv.readyState;
     }
   }
+  function visibleVideo(v) {
+    if (!v || !v.isConnected) return false;
+    var rect = v.getBoundingClientRect(), doc = v.ownerDocument || document;
+    var view = doc.defaultView || window, style;
+    try { style = view.getComputedStyle(v); } catch (_) { return false; }
+    return rect.width >= 80 && rect.height >= 45 &&
+      style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0;
+  }
+  function runOnVideo(v) {
+    var go = function () {
+      try {
+        v.__jojoPlayError = '';
+        var p = v.play();
+        if (p && p.catch) p.catch(function (e) { v.__jojoPlayError = e && e.name ? e.name : 'play rejected'; });
+        return 'play-requested';
+      } catch (e) {
+        v.__jojoPlayError = e && e.name ? e.name : 'play error';
+        return 'play-error';
+      }
+    };
+    try {
+      if (cmd === 'state') return v.paused ? 'paused' : 'playing';
+      if (cmd === 'info') return 'info:' + Math.round(v.currentTime || 0) + ':' + (isFinite(v.duration) ? Math.round(v.duration) : 0) + ':' + (v.paused ? 1 : 0) + ':' + v.readyState;
+      if (cmd === 'toggle') { if (v.paused) return go(); v.pause(); return 'pause-requested'; }
+      if (cmd === 'play') return go();
+      if (cmd === 'pause') { v.pause(); return 'pause-requested'; }
+      if (cmd === 'seek') {
+        var d = v.duration;
+        var t = (v.currentTime || 0) + arg;
+        if (isFinite(d) && d > 0) t = Math.min(Math.max(0, t), Math.max(0, d - 1)); else t = Math.max(0, t);
+        v.currentTime = t;
+        return 'seek-requested:' + Math.round(t) + ':' + (isFinite(d) ? Math.round(d) : 0);
+      }
+    } catch (e) { return 'err'; }
+    return 'none';
+  }
+
+  // Depois que o vídeo principal é identificado, não volta a percorrer todo o DOM
+  // em cada comando de play/estado/seek. No OK.ru, tenta primeiro a lista curta de <video>.
+  if (cmd !== 'diag') {
+    var cachedVideo = window.__jojoTransportVideo;
+    if (visibleVideo(cachedVideo)) return runOnVideo(cachedVideo);
+    if (/(^|\\.)ok\\.ru$/i.test(location.hostname)) {
+      var directVideos = document.querySelectorAll('video');
+      var directChoice = null, directBest = -1e12;
+      for (var dv = 0; dv < directVideos.length; dv++) {
+        var candidate = directVideos[dv], rect = candidate.getBoundingClientRect();
+        if (!visibleVideo(candidate)) continue;
+        var area = rect.width * rect.height;
+        var duration = isFinite(candidate.duration) ? candidate.duration : 0;
+        var score = Math.min(area / 1000, 5000) + Math.min(duration, 36000) +
+          (candidate.readyState > 0 ? 80 : 0) + (candidate.currentSrc ? 120 : 0) +
+          (candidate.videoWidth > 0 && candidate.videoHeight > 0 ? 500 : 0) + (!candidate.paused ? 1000 : 0);
+        if (duration > 0 && duration < 5) score -= 50000;
+        if (score > directBest) { directBest = score; directChoice = candidate; }
+      }
+      if (directChoice) {
+        window.__jojoTransportVideo = directChoice;
+        return runOnVideo(directChoice);
+      }
+    }
+  }
+
   var videos = [], frames = [], shadowCount = 0, roots = [{ root: document, label: 'top' }], seen = [];
   while (roots.length && roots.length < 40) {
     var entry = roots.shift(), root = entry.root;
@@ -480,32 +543,7 @@ private const val TRANSPORT_JS = """
   if (selected < 0) return 'none';
   var v = videos[selected].video;
   window.__jojoTransportVideo = v;
-  var go = function () {
-    try {
-      v.__jojoPlayError = '';
-      var p = v.play();
-      if (p && p.catch) p.catch(function (e) { v.__jojoPlayError = e && e.name ? e.name : 'play rejected'; });
-      return 'play-requested';
-    } catch (e) {
-      v.__jojoPlayError = e && e.name ? e.name : 'play error';
-      return 'play-error';
-    }
-  };
-  try {
-    if (cmd === 'state') return v.paused ? 'paused' : 'playing';
-    if (cmd === 'info') return 'info:' + Math.round(v.currentTime || 0) + ':' + (isFinite(v.duration) ? Math.round(v.duration) : 0) + ':' + (v.paused ? 1 : 0) + ':' + v.readyState;
-    if (cmd === 'toggle') { if (v.paused) return go(); v.pause(); return 'pause-requested'; }
-    if (cmd === 'play') return go();
-    if (cmd === 'pause') { v.pause(); return 'pause-requested'; }
-    if (cmd === 'seek') {
-      var d = v.duration;
-      var t = (v.currentTime || 0) + arg;
-      if (isFinite(d) && d > 0) t = Math.min(Math.max(0, t), Math.max(0, d - 1)); else t = Math.max(0, t);
-      v.currentTime = t;
-      return 'seek-requested:' + Math.round(t) + ':' + (isFinite(d) ? Math.round(d) : 0);
-    }
-  } catch (e) { return 'err'; }
-  return 'none';
+  return runOnVideo(v);
 })(__CMD__, __ARG__);
 """
 
@@ -1961,21 +1999,42 @@ fun PlayerScreen(
             }
         }
 
-        delay(700L)
         if (webFullscreen || webNavMode) return@LaunchedEffect
 
-        var state = web.evalString(transportScript("state"))
-        if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
-            autoplayNeedsClick = false
-            return@LaunchedEffect
-        }
-
-        web.evalString(transportScript("play"))
-        delay(1000L)
-        state = web.evalString(transportScript("state"))
-        if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
-            autoplayNeedsClick = false
-            return@LaunchedEffect
+        var state = "none"
+        if (isOkRu) {
+            // OK.ru pode montar o vídeo depois do onPageFinished. Fazemos sondagens curtas
+            // e limitadas durante a abertura, em vez de deixar um MutationObserver global
+            // examinando o DOM inteiro durante toda a reprodução.
+            var playRequested = false
+            for (attempt in 0 until 8) {
+                state = web.evalString(transportScript("state"))
+                if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
+                    autoplayNeedsClick = false
+                    return@LaunchedEffect
+                }
+                if (state == "paused" && !playRequested) {
+                    web.evalString(transportScript("play"))
+                    playRequested = true
+                } else if (state == "none") {
+                    playRequested = false
+                }
+                delay(400L)
+            }
+        } else {
+            delay(700L)
+            state = web.evalString(transportScript("state"))
+            if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
+                autoplayNeedsClick = false
+                return@LaunchedEffect
+            }
+            web.evalString(transportScript("play"))
+            delay(1000L)
+            state = web.evalString(transportScript("state"))
+            if (state == "playing" || (state == "none" && audio?.isMusicActive == true)) {
+                autoplayNeedsClick = false
+                return@LaunchedEffect
+            }
         }
 
         val spot = web.evalString(FIND_PLAY_JS).split(',').mapNotNull { it.toFloatOrNull() }
@@ -2001,7 +2060,8 @@ fun PlayerScreen(
         }
         webHolder[0]?.let { web ->
             if (overlaysVisible) web.requestFocus()
-            web.evaluateJavascript(overlayScript(hide = !overlaysVisible, focus = overlaysVisible), null)
+            // O script é específico da tela JOJO WATCH; não injeta CSS nem varre o DOM do OK.ru.
+            if (!isOkRu) web.evaluateJavascript(overlayScript(hide = !overlaysVisible, focus = overlaysVisible), null)
         }
         hintVisible = true
         delay(4000)
@@ -2378,10 +2438,15 @@ fun PlayerScreen(
                                         pageLoading = false
                                         diagnosticStatusNow.value("PAGE_LOADED")
                                         view?.requestFocus()
-                                        // O player pode inserir o <video> depois do carregamento principal.
-                                        view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
-                                        // Mantém o seletor do JOJO WATCH escondido quando a tela limpa está ativa.
-                                        if (!overlaysVisibleNow.value) view?.evaluateJavascript(overlayScript(hide = true, focus = false), null)
+                                        if (!isOkRu) {
+                                            // Outros embeds mantêm o iniciador genérico. No OK.ru evitamos o
+                                            // MutationObserver global e as varreduras da página de outro provedor.
+                                            view?.evaluateJavascript(AUTO_START_VIDEO_JS, null)
+                                            // O seletor Player → pertence apenas à página do JOJO WATCH.
+                                            if (!overlaysVisibleNow.value) {
+                                                view?.evaluateJavascript(overlayScript(hide = true, focus = false), null)
+                                            }
+                                        }
                                     }
 
                                     override fun onReceivedError(
