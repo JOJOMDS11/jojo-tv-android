@@ -780,7 +780,7 @@ private const val WEB_PLAYER_NAV_JS = """
   function slider(el){return (el.tagName==='INPUT'&&String(el.type).toLowerCase()==='range')||(el.getAttribute&&el.getAttribute('role')==='slider')||/(progress|seek|timebar|scrubber)/i.test(cls(el)+' '+label(el));}
   function controls(forceRoots){
     if(forceRoots)roots(true);
-    var sel='button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title],[class*="play"],[class*="pause"],[class*="control"],[class*="quality"],[class*="resolution"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="progress"],[class*="seek"],[class*="scrubber"],[class*="speed"],[class*="close"],[class*="menu"],[class*="item"],[class*="btn"],[class*="option"]';
+    var sel='button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title],[class*="play"],[class*="pause"],[class*="control"],[class*="quality"],[class*="resolution"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="progress"],[class*="seek"],[class*="scrubber"],[class*="speed"],[class*="close"],[class*="menu"],[class*="item"],[class*="btn"],[class*="option"],div,span';
     var out=[],seen=[];
     roots().forEach(function(root){
       if(!root.querySelectorAll)return;
@@ -790,7 +790,9 @@ private const val WEB_PLAYER_NAV_JS = """
         if(seen.indexOf(e)>=0||!visible(e)||/^(BODY|HTML|VIDEO|IFRAME|SCRIPT|STYLE|OPTION)$/.test(e.tagName)||t.length>64)continue;
         var semantic=e.matches('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title]');
         var custom=/(play|pause|control|quality|resolution|volume|fullscreen|setting|subtitle|audio|progress|seek|scrubber|speed|menu|close|exit)/i.test(c);
-        if(!semantic&&!custom)continue;
+        var pointerLike = (e.tagName === 'DIV' || e.tagName === 'SPAN') && t.length > 0 &&
+          (e.ownerDocument.defaultView || w).getComputedStyle(e).cursor === 'pointer';
+        if(!semantic&&!custom&&!pointerLike)continue;
         var r=e.getBoundingClientRect();if(r.width>(w.innerWidth||99999)*.92||r.height>(w.innerHeight||99999)*.45)continue;
         seen.push(e);out.push(e);
       }
@@ -1050,7 +1052,7 @@ private const val OKRU_QUALITY_NAV_JS = """
         S.inOther = true;
         return 'more:' + chosenLabel.slice(0, 42);
       }
-      if (backPattern.test(label(target))) {
+      if (backPattern.test(chosenLabel)) {
         S.inOther = false;
         return 'back:' + chosenLabel.slice(0, 42);
       }
