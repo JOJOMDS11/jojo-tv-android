@@ -2671,12 +2671,12 @@ fun PlayerScreen(
                 onClick = {
                     jojoControlsEnabled = true
                     overlaysVisible = true
-                    if (grant.type == "iframe") setWebNavMode(true)
+                    if (effectivePlaybackType == "iframe") setWebNavMode(true)
                 },
             ) {
                 androidx.tv.material3.Text("ATIVAR CONTROLES JOJO")
             }
-        } else if (grant.type == "iframe") {
+        } else if (effectivePlaybackType == "iframe") {
             Column(
                 modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
