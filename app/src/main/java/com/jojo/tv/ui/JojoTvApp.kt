@@ -2154,9 +2154,13 @@ fun JojoTvApp() {
                 onDismiss = { selectedEvent = null },
                 onViewCard = { selectedCardEvent = eventWithPpvCard(event) },
                 onOpenPpv = {
-                    val match = ppvProducts.firstOrNull { candidate ->
+                    val eventTitle = normalizeArtworkTitle(event.title + " " + event.description)
+                    val match = (ppvProducts + ownedProducts).firstOrNull { candidate ->
                         (candidate.eventId.isNotBlank() && candidate.eventId.equals(event.id, true)) ||
-                            (candidate.company.equals(event.company, true) && normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title))
+                            (candidate.company.equals(event.company, true) &&
+                                (normalizeArtworkTitle(candidate.title) == normalizeArtworkTitle(event.title) ||
+                                    eventTitle.contains(normalizeArtworkTitle(candidate.title).take(10)) ||
+                                    normalizeArtworkTitle(candidate.title).contains(normalizeArtworkTitle(event.title).take(10))))
                     }
                     if (match != null) {
                         selectedEvent = null
