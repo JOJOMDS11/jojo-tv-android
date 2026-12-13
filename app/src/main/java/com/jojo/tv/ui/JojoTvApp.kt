@@ -2045,6 +2045,7 @@ fun JojoTvApp() {
                     nowMillis = nowMillis,
                     busyMessage = busyMessage,
                     matchError = individualMatchesError,
+                    loading = individualMatchesLoading || (ownedProducts.isEmpty() && ppvLoading),
                     onRefresh = {
                         refreshMyAccess()
                         legendaryRefreshKey += 1
@@ -4528,6 +4529,7 @@ private fun WatchScreen(
     nowMillis: Long,
     busyMessage: String,
     matchError: String,
+    loading: Boolean,
     onRefresh: () -> Unit,
     onOpen: (PpvProduct) -> Unit,
     onPair: () -> Unit,
@@ -4653,7 +4655,8 @@ private fun WatchScreen(
             }
             if (visibleFeatured.isEmpty()) {
                 item {
-                    EmptyRail(
+                    if (loading && query.isBlank()) LoadingRail("PPVs em destaque e lutas vinculadas", true)
+                    else EmptyRail(
                         when {
                             query.isNotBlank() -> "Nenhum PPV com vídeo e boa avaliação corresponde a essa busca."
                             products.isEmpty() -> "Nenhum PPV com acesso foi retornado para esta TV. Atualize suas compras ou reconecte a conta."
