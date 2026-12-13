@@ -1201,6 +1201,8 @@ fun PlayerScreen(
     var okRuResolvedUrl by remember(grant.url) { mutableStateOf("") }
     var okRuResolvedType by remember(grant.url) { mutableStateOf("mp4") }
     var okRuResolvedQuality by remember(grant.url) { mutableStateOf("") }
+    var okRuQualityCap by remember(grant.url) { mutableStateOf(720) }
+    var showQualityDialog by remember(grant.url) { mutableStateOf(false) }
     var okRuResolving by remember(grant.url) { mutableStateOf(grant.type == "iframe" && isOkRu) }
     var okRuResolveError by remember(grant.url) { mutableStateOf("") }
     val okRuNativePlayback = grant.type == "iframe" && isOkRu && okRuResolvedUrl.isNotBlank()
@@ -1296,12 +1298,13 @@ fun PlayerScreen(
     var transportBarVisible by remember(grant.sessionToken) { mutableStateOf(false) }
     var transportKick by remember(grant.sessionToken) { mutableStateOf(0) }
 
-    LaunchedEffect(grant.url, isOkRu) {
+    LaunchedEffect(grant.url, isOkRu, okRuQualityCap) {
         if (grant.type != "iframe" || !isOkRu) return@LaunchedEffect
         okRuResolving = true
         okRuResolveError = ""
         try {
-            val resolved = OkRuStreamResolver.resolve(grant.url)
+            okRuResolvedUrl = ""
+            val resolved = OkRuStreamResolver.resolve(grant.url, okRuQualityCap)
             okRuResolvedUrl = resolved.url
             okRuResolvedType = resolved.type
             okRuResolvedQuality = resolved.quality
@@ -2148,6 +2151,8 @@ fun PlayerScreen(
                             true,
                         )
                         setHandleAudioBecomingNoisy(true)
+                        setSeekForwardIncrementMs(30_000L)
+                        setSeekBackIncrementMs(15_000L)
                         val itemBuilder = MediaItem.Builder().setUri(effectivePlaybackUrl)
                         when (effectivePlaybackType) {
                             "hls" -> itemBuilder.setMimeType("application/x-mpegURL")
