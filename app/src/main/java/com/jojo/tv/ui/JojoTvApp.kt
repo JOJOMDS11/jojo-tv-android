@@ -5949,7 +5949,7 @@ private fun LoadingRail(label: String, loading: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            androidx.tv.material3.CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Cyan, strokeWidth = 2.5.dp)
+            androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Cyan, strokeWidth = 2.5.dp)
             androidx.tv.material3.Text("Buscando $label…", color = Muted, fontSize = 14.sp)
         }
     } else EmptyRail("Nenhum item disponível agora.")
