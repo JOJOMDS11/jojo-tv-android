@@ -742,7 +742,7 @@ fun JojoTvApp() {
         val matchingProduct = ppvCardCandidates[event.company.lowercase(Locale.ROOT)].orEmpty().firstOrNull { product ->
             if (!product.company.equals(event.company, true)) return@firstOrNull false
             if (product.eventId.isNotBlank() && product.eventId.equals(event.id, true)) return@firstOrNull true
-            val eventTitle = normalizeArtworkTitle(event.title)
+            val eventTitle = normalizeArtworkTitle(event.title + " " + event.description)
             val productTitle = normalizeArtworkTitle(product.title)
             val titleMatches = eventTitle == productTitle ||
                 (eventTitle.length >= 6 && productTitle.length >= 6 &&
@@ -751,7 +751,7 @@ fun JojoTvApp() {
             titleMatches && (productDate.isBlank() || productDate == event.date.take(10))
         }
         val card = matchingProduct?.fightCard.orEmpty()
-        val titleKey = normalizeArtworkTitle(event.title)
+        val titleKey = normalizeArtworkTitle(event.title + " " + event.description)
         val isNxtTlc = titleKey.contains("nxttlc") &&
             (titleKey.contains("2026") || event.date.take(10) == "2026-12-12")
         val fallbackCover = matchingProduct?.posterUrl.orEmpty()
@@ -1655,7 +1655,8 @@ fun JojoTvApp() {
 
     LaunchedEffect(destination, deviceToken, legendaryRefreshKey) {
         val onExplore = destination == Destination.EXPLORE
-        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.WATCH) return@LaunchedEffect
+        if (!onExplore && destination != Destination.LIBRARY && destination != Destination.NEWS &&
+            destination != Destination.WATCH) return@LaunchedEffect
         if (!onExplore) {
             // Acervo, Novidades e PPVs usam as notas e fontes aprovadas para enriquecer os cards.
             val lightToken = deviceToken
@@ -1921,7 +1922,7 @@ fun JojoTvApp() {
                     onContinue = { destination = Destination.HOME },
                 )
                 Destination.HOME -> HomeScreen(
-                    events = libraryEvents.toList(),
+                    events = libraryEvents.map(::eventWithPpvCard),
                     continueWatchingEvent = continueWatchingEvent,
                     continueWatchingPosition = continueWatchingPosition,
                     onContinueWatching = { event -> playEvent(event) },
