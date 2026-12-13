@@ -456,7 +456,7 @@ private const val TRANSPORT_JS = """
 
   // Depois que o vídeo principal é identificado, não volta a percorrer todo o DOM
   // em cada comando de play/estado/seek. No OK.ru, tenta primeiro a lista curta de <video>.
-  if (cmd !== 'diag' && /(^|\.)(?:ok\.ru|bilibili\.tv)$/i.test(location.hostname)) {
+  if (cmd !== 'diag' && /(^|\.)ok\.ru$/i.test(location.hostname)) {
     var cachedVideo = window.__jojoTransportVideo;
     if (visibleVideo(cachedVideo)) return runOnVideo(cachedVideo);
     var directVideos = document.querySelectorAll('video');
@@ -1243,15 +1243,13 @@ fun PlayerScreen(
             }
         }
     }
-    // A escolha feita no popout vale para esta reprodução; o modo JOJO é o padrão.
-    var jojoControlsEnabled by remember(grant.sessionToken) {
-        mutableStateOf(grant.playerMode != "provider")
-    }
-    // Diagnósticos/controles extras ficam ocultos até o usuário ativá-los.
+    // Player JOJO desligado por padrão; azul ou botão na tela ativa os controles extras.
+    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoPlayerEnabled) }
+    // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
     var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(false) }
     val playerModeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(grant.sessionToken) {
-        if (!jojoControlsEnabled && grant.playerMode != "provider") {
+        if (!jojoControlsEnabled) {
             delay(1200)
             runCatching { playerModeFocusRequester.requestFocus() }
         }
@@ -1342,8 +1340,7 @@ fun PlayerScreen(
     }
     // Avança/volta o vídeo da página e mostra a barra (usado no modo azul quando nenhum botão está em foco).
     fun seekWithBar(web: WebView, direction: Int, repeatCount: Int) {
-        val seekSeconds = intArrayOf(10, 15, 20, 30, 45, 60, 90, 120)
-        val step = seekSeconds[(repeatCount / 3).coerceIn(0, seekSeconds.lastIndex)] * direction
+        val step = 10 * (1 + (repeatCount / 4).coerceAtMost(5)) * direction
         web.evaluateJavascript(transportScript("seek", step)) { raw ->
             if (raw?.trim('"').orEmpty().startsWith("seek-requested:")) refreshTransportBar(web, kick = true)
         }
@@ -1608,11 +1605,11 @@ fun PlayerScreen(
     DisposableEffect(grant.sessionToken, effectivePlaybackType, effectivePlaybackUrl) {
         PlayerOverlayKeys.onToggle = { overlaysVisible = !overlaysVisible }
         PlayerCursorKeys.onKey = cursorHandler@{ event ->
-            if (grant.playerMode == "provider") return@cursorHandler false
             if (effectivePlaybackType != "iframe") {
                 val exo = nativePlayerHolder[0] ?: return@cursorHandler false
                 val code = event.keyCode
-                // O player JOJO já nasce pronto: OK pausa/retoma e as setas fazem busca sem botão azul.
+                // Desligado: deixe o controle padrão do Media3 receber setas/OK. Azul alterna para o player JOJO.
+                if (!jojoControlsEnabled && code != KeyEvent.KEYCODE_PROG_BLUE) return@cursorHandler false
                 val mine = code in setOf(
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
@@ -1631,8 +1628,7 @@ fun PlayerScreen(
                     nativeLabel = label
                     nativeKick += 1
                 }
-                val seekSeconds = intArrayOf(10, 15, 20, 30, 45, 60, 90, 120)
-                val step = seekSeconds[(event.repeatCount / 3).coerceIn(0, seekSeconds.lastIndex)] * 1000L
+                val step = 10_000L * (1 + (event.repeatCount / 4).coerceAtMost(5))
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
                         if (event.repeatCount == 0) {
@@ -1839,8 +1835,7 @@ fun PlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         val direction = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
-                        val seekSeconds = intArrayOf(10, 15, 20, 30, 45, 60, 90, 120)
-                        val step = seekSeconds[(event.repeatCount / 3).coerceIn(0, seekSeconds.lastIndex)] * direction
+                        val step = 10 * (1 + (event.repeatCount / 4).coerceAtMost(5)) * direction
                         web.evaluateJavascript(bilibiliNavScript("kind")) { raw ->
                             when (raw?.trim('"')) {
                                 "slider" -> web.evaluateJavascript(transportScript("seek", step)) { result ->
@@ -1918,11 +1913,8 @@ fun PlayerScreen(
                 val command = transportKeyFor(event.keyCode, isOkRu, isBilibili) ?: return@cursorHandler false
                 val web = webHolder[0] ?: return@cursorHandler true
                 if (event.repeatCount == 0 || command.first == "seek") {
-                    // Busca progressiva no estilo Netflix/Amazon: começa curta e acelera enquanto segura.
-                    val seekSeconds = intArrayOf(10, 15, 20, 30, 45, 60, 90, 120)
-                    val step = if (kotlin.math.abs(command.second) <= 15) {
-                        (if (command.second < 0) -1 else 1) * seekSeconds[(event.repeatCount / 3).coerceIn(0, seekSeconds.lastIndex)]
-                    } else command.second
+                    // Segurar ← ou → acelera (10s, 20s, … até 60s); CH± já é pulo de 5 minutos.
+                    val step = if (kotlin.math.abs(command.second) <= 15) command.second * (1 + (event.repeatCount / 4).coerceAtMost(5)) else command.second
                     web.evaluateJavascript(transportScript(command.first, step)) { raw ->
                         val result = raw?.trim('"').orEmpty()
                         when {
@@ -2720,7 +2712,7 @@ fun PlayerScreen(
                 )
             }
         }
-        if (!jojoControlsEnabled && grant.playerMode != "provider") {
+        if (!jojoControlsEnabled) {
             androidx.tv.material3.Button(
                 modifier = Modifier.align(Alignment.TopEnd).padding(18.dp).focusRequester(playerModeFocusRequester),
                 onClick = {
@@ -2731,7 +2723,7 @@ fun PlayerScreen(
             ) {
                 androidx.tv.material3.Text("ATIVAR CONTROLES JOJO")
             }
-        } else if (effectivePlaybackType == "iframe" && overlaysVisible) {
+        } else if (effectivePlaybackType == "iframe") {
             Column(
                 modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
