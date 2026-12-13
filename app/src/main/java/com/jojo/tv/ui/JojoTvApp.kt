@@ -1108,7 +1108,7 @@ fun JojoTvApp() {
             eventDate = event.date,
             matchId = playedMatchId,
             matchTitle = playedMatchTitle,
-            playerMode = playerMode,
+            playerMode = if (playerMode == "ask") "jojo" else playerMode,
         )
         selectedEvent = null
         selectedSourceSelection = null
