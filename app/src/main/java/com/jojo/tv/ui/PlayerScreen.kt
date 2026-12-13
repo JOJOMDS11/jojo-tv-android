@@ -455,27 +455,25 @@ private const val TRANSPORT_JS = """
 
   // Depois que o vídeo principal é identificado, não volta a percorrer todo o DOM
   // em cada comando de play/estado/seek. No OK.ru, tenta primeiro a lista curta de <video>.
-  if (cmd !== 'diag') {
+  if (cmd !== 'diag' && /(^|\.)ok\.ru$/i.test(location.hostname)) {
     var cachedVideo = window.__jojoTransportVideo;
     if (visibleVideo(cachedVideo)) return runOnVideo(cachedVideo);
-    if (/(^|\\.)ok\\.ru$/i.test(location.hostname)) {
-      var directVideos = document.querySelectorAll('video');
-      var directChoice = null, directBest = -1e12;
-      for (var dv = 0; dv < directVideos.length; dv++) {
-        var candidate = directVideos[dv], rect = candidate.getBoundingClientRect();
-        if (!visibleVideo(candidate)) continue;
-        var area = rect.width * rect.height;
-        var duration = isFinite(candidate.duration) ? candidate.duration : 0;
-        var score = Math.min(area / 1000, 5000) + Math.min(duration, 36000) +
-          (candidate.readyState > 0 ? 80 : 0) + (candidate.currentSrc ? 120 : 0) +
-          (candidate.videoWidth > 0 && candidate.videoHeight > 0 ? 500 : 0) + (!candidate.paused ? 1000 : 0);
-        if (duration > 0 && duration < 5) score -= 50000;
-        if (score > directBest) { directBest = score; directChoice = candidate; }
-      }
-      if (directChoice) {
-        window.__jojoTransportVideo = directChoice;
-        return runOnVideo(directChoice);
-      }
+    var directVideos = document.querySelectorAll('video');
+    var directChoice = null, directBest = -1e12;
+    for (var dv = 0; dv < directVideos.length; dv++) {
+      var candidate = directVideos[dv], rect = candidate.getBoundingClientRect();
+      if (!visibleVideo(candidate)) continue;
+      var area = rect.width * rect.height;
+      var duration = isFinite(candidate.duration) ? candidate.duration : 0;
+      var score = Math.min(area / 1000, 5000) + Math.min(duration, 36000) +
+        (candidate.readyState > 0 ? 80 : 0) + (candidate.currentSrc ? 120 : 0) +
+        (candidate.videoWidth > 0 && candidate.videoHeight > 0 ? 500 : 0) + (!candidate.paused ? 1000 : 0);
+      if (duration > 0 && duration < 5) score -= 50000;
+      if (score > directBest) { directBest = score; directChoice = candidate; }
+    }
+    if (directChoice) {
+      window.__jojoTransportVideo = directChoice;
+      return runOnVideo(directChoice);
     }
   }
 
