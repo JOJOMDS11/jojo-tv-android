@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -90,9 +91,9 @@ object PlayerCursorKeys {
 private const val OVERLAY_JS = """
 (function (hide, focusIt) {
   var w = window;
-  var S = w.__jojoOverlay;
-  var norm = function (t) { return (t || '').replace(/\\s+/g, ' ').trim(); };
-  var re = /^player\\s*(->|\\u2192|\\u203a|\\u00bb|:)/i;
+  var S = w.__jojoOverlay || (w.__jojoOverlay = { hidden: false, nodes: [] });
+  var norm = function (t) { return (t || '').replace(/\s+/g, ' ').trim(); };
+  var re = /^player\s*(->|\u2192|\u203a|\u00bb|:)/i;
   var props = ['visibility', 'opacity', 'pointer-events'];
 
   function okBox(el) {
@@ -104,8 +105,6 @@ private const val OVERLAY_JS = """
       r.height <= vh * 0.35 && r.top <= vh * 0.4 && r.left >= vw * 0.3;
   }
 
-  // Examina somente o nó recém-adicionado e seus descendentes. A versão anterior
-  // varria o DOM inteiro após cada mutação do player, competindo com a decodificação.
   function findTargets(root) {
     var out = [], candidates = [];
     function inspect(el) {
@@ -122,8 +121,7 @@ private const val OVERLAY_JS = """
       for (var i = 0; i < all.length; i++) inspect(all[i]);
       var sels = root.querySelectorAll('select');
       for (var j = 0; j < sels.length; j++) {
-        var opts = norm(sels[j].textContent);
-        if (/player\\s*\\d/i.test(opts) && okBox(sels[j])) {
+        if (/player\s*\d/i.test(norm(sels[j].textContent)) && okBox(sels[j])) {
           var host = sels[j].parentElement;
           if (host && re.test(norm(host.textContent)) && okBox(host)) candidates.push(host);
           else candidates.push(sels[j]);
@@ -138,7 +136,7 @@ private const val OVERLAY_JS = """
   }
 
   function applyHide(root) {
-    if (!S || !S.hidden) return;
+    if (!S.hidden || !root) return;
     findTargets(root).forEach(function (el) {
       if (el.__jojoHidden) return;
       el.__jojoHidden = true;
@@ -151,8 +149,7 @@ private const val OVERLAY_JS = """
   }
 
   function restore() {
-    if (!S) return [];
-    var nodes = S.nodes;
+    var nodes = S.nodes || [];
     S.nodes = [];
     nodes.forEach(function (el) {
       props.forEach(function (prop, index) {
@@ -165,56 +162,20 @@ private const val OVERLAY_JS = """
     return nodes;
   }
 
-  if (!S) {
-    S = w.__jojoOverlay = { hidden: false, nodes: [], timer: 0, pending: [] };
-    if (document.documentElement && typeof MutationObserver !== 'undefined') {
-      new MutationObserver(function (records) {
-        if (!S.hidden) return;
-        for (var i = 0; i < records.length; i++) {
-          var record = records[i];
-          if (record.type !== 'childList') continue;
-          for (var j = 0; j < record.addedNodes.length; j++) {
-            var node = record.addedNodes[j];
-            var candidate = node && node.nodeType === 1 ? node : record.target;
-            if (!candidate || candidate.nodeType !== 1 ||
-                candidate === document.body || candidate === document.documentElement) continue;
-            if ((!node || node.nodeType !== 1) && candidate.children.length > 8) continue;
-            if (S.pending.indexOf(candidate) < 0) S.pending.push(candidate);
-          }
-        }
-        if (!S.pending.length || S.timer) return;
-        S.timer = w.setTimeout(function () {
-          S.timer = 0;
-          var batch = S.pending.splice(0, 80);
-          for (var k = 0; k < batch.length; k++) {
-            applyHide(batch[k]);
-            var parent = batch[k].parentElement;
-            if (parent && parent.children.length <= 8) applyHide(parent);
-          }
-          if (S.pending.length && !S.timer) {
-            S.timer = w.setTimeout(function () {
-              S.timer = 0;
-              var rest = S.pending.splice(0, 80);
-              for (var n = 0; n < rest.length; n++) applyHide(rest[n]);
-            }, 180);
-          }
-        }, 180);
-      }).observe(document.documentElement, { childList: true, subtree: true });
-    }
-  }
-
   S.hidden = !!hide;
-  if (S.hidden) applyHide(document.body);
-  else {
+  if (S.hidden) {
+    // Busca uma vez ao abrir/alternar o player. Não acompanha mutações do DOM durante o vídeo.
+    applyHide(document.body);
+  } else {
     var back = restore();
     if (focusIt) {
       for (var n = 0; n < back.length; n++) {
         if (!back[n].isConnected) continue;
-        var focusTarget = back[n].matches('select,button,a[href],input,[tabindex]')
+        var target = back[n].matches('select,button,a[href],input,[tabindex]')
           ? back[n]
           : back[n].querySelector('select,button,a[href],input,[tabindex]');
-        if (focusTarget && focusTarget.focus) {
-          focusTarget.focus({ preventScroll: true });
+        if (target && target.focus) {
+          target.focus({ preventScroll: true });
           break;
         }
       }
@@ -376,7 +337,11 @@ private const val AUTO_START_VIDEO_JS = """
   var pendingNodes = [];
   function scheduleNodes(nodes) {
     for (var i = 0; i < nodes.length; i++) {
-      if (isElement(nodes[i])) pendingNodes.push(nodes[i]);
+      var node = nodes[i];
+      if (!isElement(node)) continue;
+      var isMedia = node.tagName === 'IFRAME' || node.tagName === 'VIDEO';
+      var hasMedia = isMedia || (node.querySelector && node.querySelector('iframe,video'));
+      if (hasMedia && pendingNodes.indexOf(node) < 0) pendingNodes.push(node);
     }
     if (queued || !pendingNodes.length) return;
     queued = true;
@@ -385,7 +350,7 @@ private const val AUTO_START_VIDEO_JS = """
       var batch = pendingNodes;
       pendingNodes = [];
       for (var i = 0; i < batch.length; i++) scanNode(batch[i]);
-    }, 80);
+    }, 180);
   }
 
   state = { scan: scan };
@@ -408,9 +373,7 @@ private const val AUTO_START_VIDEO_JS = """
       }
     }).observe(document.documentElement, {
       childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['src']
+      subtree: true
     });
   }
 
