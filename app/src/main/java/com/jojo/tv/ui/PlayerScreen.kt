@@ -1208,6 +1208,15 @@ fun PlayerScreen(
     var okRuHlsFailed by remember(grant.url) { mutableStateOf(false) }
     var resumePositionMs by remember(grant.url) { mutableStateOf(grant.startPositionMillis) }
     var showQualityDialog by remember(grant.url) { mutableStateOf(false) }
+    val qualityFirstFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(showQualityDialog) {
+        if (showQualityDialog) {
+            // O Dialog do Compose é criado em outra janela; espera o primeiro botão
+            // entrar na árvore de foco antes de pedir foco (Android TV/controle remoto).
+            delay(180L)
+            runCatching { qualityFirstFocusRequester.requestFocus() }
+        }
+    }
     var okRuResolving by remember(grant.url) { mutableStateOf(grant.type == "iframe" && isOkRu) }
     var okRuResolveError by remember(grant.url) { mutableStateOf("") }
     val okRuNativePlayback = grant.type == "iframe" && isOkRu && okRuResolvedUrl.isNotBlank()
@@ -2358,13 +2367,14 @@ fun PlayerScreen(
                     player.playWhenReady = true
                     player.play()
                 }
-                LaunchedEffect(player, effectivePlaybackUrl, jojoControlsEnabled, overlaysVisible) {
-                    if (!jojoControlsEnabled && !overlaysVisible) return@LaunchedEffect
+                LaunchedEffect(player, effectivePlaybackUrl) {
+                    // A barra JOJO precisa conhecer posição/duração desde o início,
+                    // mesmo quando o modo extra de controles ainda está desligado.
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
-                        delay(if (overlaysVisible) 2000L else 1500L)
+                        delay(1000L)
                     }
                 }
                 LaunchedEffect(player, grant.eventId) {
@@ -2395,20 +2405,8 @@ fun PlayerScreen(
                     },
                 )
                 if (nativeBarVisible || !nativeIsPlaying) {
-                    androidx.tv.material3.Text(
-                        grant.title,
-                        color = Color.White, fontSize = 20.sp, maxLines = 1,
-                        modifier = Modifier.align(Alignment.TopStart).padding(22.dp)
-                            .background(Color(0x99080812), RoundedCornerShape(10.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                    if (okRuNativePlayback) {
-                        androidx.tv.material3.Button(
-                            modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
-                            onClick = { showQualityDialog = true },
-                        ) {
-                            androidx.tv.material3.Text("QUALIDADE · ${okRuResolvedQuality.ifBlank { "Automático" }}")
-                        }
-                    }
+                    // Uma única interface JOJO: sem chips/botões brancos duplicados
+                    // sobre o vídeo. A qualidade continua acessível pela seta para cima.
                     Column(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.88f).padding(bottom = 30.dp)
                             .background(Color(0xE6080812), RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 14.dp),
@@ -2460,7 +2458,10 @@ fun PlayerScreen(
                             )
                             listOf(OkRuStreamResolver.AUTO, 360, 480, 720, 1080).forEach { height ->
                                 androidx.tv.material3.Button(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().then(
+                                        if (height == OkRuStreamResolver.AUTO) Modifier.focusRequester(qualityFirstFocusRequester)
+                                        else Modifier
+                                    ),
                                     onClick = {
                                         resumePositionMs = nativePlayerHolder[0]?.currentPosition?.coerceAtLeast(0L) ?: resumePositionMs
                                         showQualityDialog = false
