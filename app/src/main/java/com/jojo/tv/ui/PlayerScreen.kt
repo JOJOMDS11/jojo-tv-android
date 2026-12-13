@@ -2342,6 +2342,14 @@ fun PlayerScreen(
                         modifier = Modifier.align(Alignment.TopStart).padding(22.dp)
                             .background(Color(0x99080812), RoundedCornerShape(10.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                    if (okRuNativePlayback) {
+                        androidx.tv.material3.Button(
+                            modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
+                            onClick = { showQualityDialog = true },
+                        ) {
+                            androidx.tv.material3.Text("QUALIDADE · ${okRuResolvedQuality.ifBlank { "720p" }}")
+                        }
+                    }
                     Column(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.88f).padding(bottom = 30.dp)
                             .background(Color(0xE6080812), RoundedCornerShape(16.dp)).padding(horizontal = 24.dp, vertical = 14.dp),
@@ -2376,6 +2384,40 @@ fun PlayerScreen(
                             "OK pausa · ← → voltar/avançar (segure acelera) · CH± 5 min · AMARELO velocidade · VERDE finalizar e avaliar",
                             color = Color(0xFF9A95B8), fontSize = 12.sp,
                         )
+                    }
+                }
+                if (showQualityDialog && okRuNativePlayback) {
+                    Dialog(onDismissRequest = { showQualityDialog = false }) {
+                        Column(
+                            Modifier.fillMaxWidth(0.72f).clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF171426)).padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            androidx.tv.material3.Text("ESCOLHER QUALIDADE", color = Color.White, fontSize = 22.sp)
+                            androidx.tv.material3.Text(
+                                "O OK.ru só oferece as resoluções disponíveis para este vídeo.",
+                                color = Color(0xFFCBC5D8), fontSize = 14.sp,
+                            )
+                            listOf(360, 480, 720, 1080).forEach { height ->
+                                androidx.tv.material3.Button(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        showQualityDialog = false
+                                        okRuQualityCap = height
+                                        nativeLabel = "Trocando para até ${height}p…"
+                                    },
+                                ) {
+                                    androidx.tv.material3.Text(
+                                        (if (okRuQualityCap == height) "✓ " else "") + "${height}p"
+                                    )
+                                }
+                            }
+                            androidx.tv.material3.Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { showQualityDialog = false },
+                            ) { androidx.tv.material3.Text("CANCELAR") }
+                        }
                     }
                 }
                 if (nativeBuffering && nativeError.isBlank()) {
