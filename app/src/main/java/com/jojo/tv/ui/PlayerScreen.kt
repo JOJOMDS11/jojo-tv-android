@@ -1,6 +1,7 @@
 package com.jojo.tv.ui
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.media.AudioManager
 import android.graphics.Canvas
@@ -18,6 +19,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,12 +56,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.VideoSize
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.jojo.tv.data.PlaybackGrant
@@ -1070,6 +1082,9 @@ private fun okRuQualityNavScript(command: String): String =
 private fun bilibiliNavScript(command: String): String =
     BILIBILI_NAV_JS.replace("__CMD__", "'" + command + "'")
 
+private fun formatBitrate(bps: Long): String =
+    if (bps <= 0L) "—" else "%.1f Mbps".format(java.util.Locale.ROOT, bps / 1_000_000.0)
+
 /** Fator visual do ponteiro compacto do OK.ru; não altera a coordenada usada para clicar. */
 private const val OKRU_CURSOR_SCALE = 0.40f
 
@@ -1128,6 +1143,16 @@ fun PlayerScreen(
     onFinished: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val mediaHttpClient = remember(appContext) {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
     val activity = context as? Activity
     val wasWindowFullscreen = remember(activity) {
         activity?.window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0
@@ -1137,8 +1162,17 @@ fun PlayerScreen(
     val isOkRu = host == "ok.ru" || host.endsWith(".ok.ru")
     var pageLoading by remember(grant.url) { mutableStateOf(grant.type == "iframe") }
     var webError by remember(grant.url) { mutableStateOf("") }
+    var webRendererGone by remember(grant.url) { mutableStateOf(false) }
     var nativeError by remember(grant.url) { mutableStateOf("") }
     var nativeBuffering by remember(grant.url) { mutableStateOf(true) }
+    var nativeDecoder by remember(grant.url) { mutableStateOf("aguardando decoder") }
+    var nativeResolution by remember(grant.url) { mutableStateOf("—") }
+    var nativeDroppedFrames by remember(grant.url) { mutableStateOf(0) }
+    var nativeBandwidthBps by remember(grant.url) { mutableStateOf(0L) }
+    var nativeBufferingCount by remember(grant.url) { mutableStateOf(0) }
+    var nativeBufferingTotalMs by remember(grant.url) { mutableStateOf(0L) }
+    var nativeLastLoadError by remember(grant.url) { mutableStateOf("") }
+    var availableMemoryMb by remember(grant.url) { mutableStateOf(-1L) }
     var webFullscreen by remember(grant.url) { mutableStateOf(false) }
 
     LaunchedEffect(grant.sessionToken) {
@@ -1174,6 +1208,17 @@ fun PlayerScreen(
     }
     val overlaysVisibleNow = rememberUpdatedState(overlaysVisible)
     val diagnosticStatusNow = rememberUpdatedState(onDiagnosticStatus)
+    LaunchedEffect(overlaysVisible, appContext) {
+        if (!overlaysVisible) return@LaunchedEffect
+        val manager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return@LaunchedEffect
+        val memory = ActivityManager.MemoryInfo()
+        while (true) {
+            manager.getMemoryInfo(memory)
+            availableMemoryMb = memory.availMem / (1024L * 1024L)
+            delay(3000L)
+        }
+    }
     val finishCallbackNow = rememberUpdatedState(onFinished)
     val jojoPlayerEnabledNow = rememberUpdatedState(jojoControlsEnabled)
     var finishNotified by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
@@ -1950,12 +1995,39 @@ fun PlayerScreen(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when (grant.type) {
             "mp4", "file", "hls", "dash" -> {
-                val player = remember(grant.url) {
+                val player = remember(grant.url, mediaHttpClient) {
+                    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    val memoryClassMb = activityManager?.memoryClass ?: 128
+                    val targetBufferBytes = when {
+                        memoryClassMb <= 128 -> 24 * 1024 * 1024
+                        memoryClassMb <= 256 -> 40 * 1024 * 1024
+                        else -> 64 * 1024 * 1024
+                    }
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(20_000, 60_000, 4_000, 10_000)
-                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .setBufferDurationsMs(15_000, 45_000, 3_000, 8_000)
+                        .setTargetBufferBytes(targetBufferBytes)
+                        .setPrioritizeTimeOverSizeThresholds(false)
                         .build()
-                    ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
+                    val displayMetrics = context.resources.displayMetrics
+                    val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
+                    val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
+                    val trackSelector = DefaultTrackSelector(context).apply {
+                        setParameters(
+                            buildUponParameters()
+                                .setMaxVideoSize(maxDisplayWidth, maxDisplayHeight)
+                                .build()
+                        )
+                    }
+                    val renderersFactory = DefaultRenderersFactory(context)
+                        .setEnableDecoderFallback(true)
+                    val mediaDataSourceFactory = OkHttpDataSource.Factory(mediaHttpClient)
+                    val mediaSourceFactory = DefaultMediaSourceFactory(context)
+                        .setDataSourceFactory(mediaDataSourceFactory)
+                    ExoPlayer.Builder(context, renderersFactory)
+                        .setTrackSelector(trackSelector)
+                        .setMediaSourceFactory(mediaSourceFactory)
+                        .setLoadControl(loadControl)
+                        .build().apply {
                         setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(C.USAGE_MEDIA)
@@ -1991,18 +2063,27 @@ fun PlayerScreen(
                 }
                 DisposableEffect(player) {
                     nativePlayerHolder[0] = player
-                    val listener = object : Player.Listener {
+                    var bufferingStartedAtMs = 0L
+                    val listener = object : Player.Listener, AnalyticsListener {
                         override fun onPlaybackStateChanged(playbackState: Int) {
                             nativeBuffering = playbackState == Player.STATE_BUFFERING ||
                                 playbackState == Player.STATE_IDLE
-                            if (playbackState == Player.STATE_BUFFERING) diagnosticStatusNow.value("BUFFERING")
+                            if (playbackState == Player.STATE_BUFFERING) {
+                                if (bufferingStartedAtMs == 0L) {
+                                    bufferingStartedAtMs = SystemClock.elapsedRealtime()
+                                    nativeBufferingCount += 1
+                                }
+                                diagnosticStatusNow.value("BUFFERING")
+                            }
+                            if (playbackState == Player.STATE_READY && bufferingStartedAtMs > 0L) {
+                                nativeBufferingTotalMs += (SystemClock.elapsedRealtime() - bufferingStartedAtMs).coerceAtLeast(0L)
+                                bufferingStartedAtMs = 0L
+                            }
                             when (playbackState) {
                                 Player.STATE_READY -> {
                                     nativeError = ""
                                     nativeBuffering = false
                                     diagnosticStatusNow.value("PLAYER_READY")
-                                    // Reassert play after the media becomes ready. This is important
-                                    // for live playlists that report READY after the initial buffer.
                                     if (!player.isPlaying && player.playWhenReady) player.play()
                                 }
                                 Player.STATE_ENDED -> {
@@ -2024,16 +2105,66 @@ fun PlayerScreen(
 
                         override fun onPlayerError(error: PlaybackException) {
                             nativeBuffering = false
+                            nativeLastLoadError = error.javaClass.simpleName
                             nativeError = error.localizedMessage
                                 ?: error.cause?.localizedMessage
                                 ?: "O player não conseguiu iniciar esta transmissão."
                             diagnosticStatusNow.value("ERROR: $nativeError")
                         }
+
+                        override fun onVideoDecoderInitialized(
+                            eventTime: AnalyticsListener.EventTime,
+                            decoderName: String,
+                            initializedTimestampMs: Long,
+                            initializationDurationMs: Long,
+                        ) {
+                            val type = when {
+                                decoderName.contains("c2.android", true) || decoderName.contains("omx.google", true) -> "SW"
+                                decoderName.contains("c2.", true) || decoderName.contains("omx.", true) -> "HW/DEVICE"
+                                else -> "UNKNOWN"
+                            }
+                            nativeDecoder = "$type · $decoderName (${initializationDurationMs}ms)"
+                        }
+
+                        override fun onVideoSizeChanged(eventTime: AnalyticsListener.EventTime, videoSize: VideoSize) {
+                            nativeResolution = if (videoSize.width > 0 && videoSize.height > 0) {
+                                "${videoSize.width}x${videoSize.height}"
+                            } else "—"
+                        }
+
+                        override fun onDroppedVideoFrames(
+                            eventTime: AnalyticsListener.EventTime,
+                            droppedFrames: Int,
+                            elapsedMs: Long,
+                        ) {
+                            nativeDroppedFrames += droppedFrames.coerceAtLeast(0)
+                        }
+
+                        override fun onBandwidthEstimate(
+                            eventTime: AnalyticsListener.EventTime,
+                            totalLoadTimeMs: Int,
+                            totalBytesLoaded: Long,
+                            bitrateEstimate: Long,
+                        ) {
+                            if (bitrateEstimate > 0L) nativeBandwidthBps = bitrateEstimate
+                        }
+
+                        override fun onLoadError(
+                            eventTime: AnalyticsListener.EventTime,
+                            loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+                            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+                            error: IOException,
+                            wasCanceled: Boolean,
+                        ) {
+                            if (!wasCanceled) nativeLastLoadError = error.javaClass.simpleName
+                        }
                     }
                     player.addListener(listener)
+                    player.addAnalyticsListener(listener)
                     onDispose {
                         nativePlayerHolder[0] = null
                         player.removeListener(listener)
+                        player.removeAnalyticsListener(listener)
                         player.release()
                     }
                 }
@@ -2044,15 +2175,13 @@ fun PlayerScreen(
                     player.playWhenReady = true
                     player.play()
                 }
-                LaunchedEffect(player, grant.url, jojoControlsEnabled) {
-                    // A barra personalizada só precisa de polling quando está ativa.
-                    // No modo padrão o PlayerView desenha seus próprios controles.
-                    if (!jojoControlsEnabled) return@LaunchedEffect
+                LaunchedEffect(player, grant.url, jojoControlsEnabled, overlaysVisible) {
+                    if (!jojoControlsEnabled && !overlaysVisible) return@LaunchedEffect
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
-                        delay(1500L)
+                        delay(if (overlaysVisible) 2000L else 1500L)
                     }
                 }
                 LaunchedEffect(player, grant.eventId) {
@@ -2164,7 +2293,6 @@ fun PlayerScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
-                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 isFocusable = true
@@ -2269,6 +2397,27 @@ fun PlayerScreen(
                                         }
                                     }
 
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        webRendererGone = true
+                                        pageLoading = false
+                                        val crashed = detail?.didCrash() == true
+                                        webError = if (crashed) {
+                                            "O processo do player Web caiu. Isso pode indicar pressão de memória ou falha do provedor. Saia e abra a fonte novamente."
+                                        } else {
+                                            "O Android encerrou o processo do player Web para recuperar recursos. Saia e abra a fonte novamente."
+                                        }
+                                        diagnosticStatusNow.value(if (crashed) "WEB_RENDERER_CRASHED" else "WEB_RENDERER_KILLED")
+                                        view?.let { failed ->
+                                            runCatching { (failed.parent as? ViewGroup)?.removeView(failed) }
+                                            runCatching { failed.stopLoading(); failed.removeAllViews(); failed.destroy() }
+                                            if (webHolder[0] === failed) webHolder[0] = null
+                                        }
+                                        return true
+                                    }
+
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val uri = request?.url ?: return true
                                         if (!request.isForMainFrame) return false
@@ -2351,11 +2500,32 @@ fun PlayerScreen(
             )
         }
         if (overlaysVisible) {
-            androidx.tv.material3.Text(
-                (if (jojoControlsEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
-                color = Color.White,
-                modifier = Modifier.align(Alignment.TopStart).padding(18.dp).background(Color(0x99080812)).padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            val memoryLabel = if (availableMemoryMb >= 0L) "RAM livre ${availableMemoryMb}MB" else "RAM —"
+            val diagnosticLine = if (grant.type in setOf("mp4", "file", "hls", "dash")) {
+                val bufferedSeconds = ((nativeBuffered - nativePosition).coerceAtLeast(0L) / 1000L)
+                "NET ${formatBitrate(nativeBandwidthBps)} · BUF ${bufferedSeconds}s · DEC ${nativeDecoder} · RES ${nativeResolution} · DROP ${nativeDroppedFrames} · REBUFFER ${nativeBufferingCount}/${nativeBufferingTotalMs / 1000L}s · $memoryLabel"
+            } else {
+                "WEBVIEW ${host.ifBlank { "provedor" }} · ${if (webRendererGone) "RENDERER ENCERRADO" else if (pageLoading) "CARREGANDO" else "RENDERER ATIVO"} · $memoryLabel · ${webError.take(80)}"
+            }
+            Column(
+                modifier = Modifier.align(Alignment.TopStart).padding(18.dp)
+                    .fillMaxWidth(0.86f)
+                    .background(Color(0xE6080812), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                androidx.tv.material3.Text(
+                    (if (jojoControlsEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                )
+                androidx.tv.material3.Text(
+                    diagnosticLine,
+                    color = Color(0xFFFFE082),
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                )
+            }
         }
         if (!jojoControlsEnabled) {
             androidx.tv.material3.Button(
