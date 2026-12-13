@@ -86,6 +86,17 @@ object OkRuStreamResolver {
         }
 
         val data = metadata ?: throw IOException("O OK.ru não entregou os metadados do vídeo.")
+        // Preferir o manifesto HLS: quando ele contém variantes, o Media3 adapta
+        // a resolução ao throughput real. MP4 fica como fallback de qualidade fixa.
+        val hls = hlsManifestUrl(
+            data.optString("hlsManifestUrl"),
+            data.optString("hlsMasterPlaylistUrl"),
+            data.optString("ondemandHls"),
+        )
+        if (hls != null) {
+            return@withContext OkRuResolvedStream(hls, "hls", "HLS adaptativo")
+        }
+
         val variants = parseVariants(data)
         val chosen = selectPreferredVariant(variants, maxHeight)
         if (chosen != null) {
@@ -95,11 +106,6 @@ object OkRuStreamResolver {
                 throw IOException("O OK.ru retornou um endereço de vídeo inválido.")
             }
             return@withContext OkRuResolvedStream(safeUrl, "mp4", chosen.name.uppercase() + " · " + chosen.height + "p")
-        }
-
-        val hls = normalizeMediaUrl(data.optString("hlsManifestUrl").ifBlank { data.optString("ondemandHls") })
-        if (hls.startsWith("https://") && runCatching { URI(hls).host }.getOrNull() != null) {
-            return@withContext OkRuResolvedStream(hls, "hls", "HLS adaptativo")
         }
 
         throw IOException("O OK.ru não publicou uma variante MP4 ou HLS reproduzível.")
@@ -215,6 +221,18 @@ object OkRuStreamResolver {
         return variants
             .filter { it.height <= maxHeight.coerceAtLeast(144) }
             .maxByOrNull { it.height }
+    }
+
+    internal fun hlsManifestUrl(
+        hlsManifestUrl: String?,
+        hlsMasterPlaylistUrl: String?,
+        ondemandHls: String?,
+    ): String? {
+        val raw = sequenceOf(hlsManifestUrl, hlsMasterPlaylistUrl, ondemandHls)
+            .firstOrNull { !it.isNullOrBlank() && it != "null" } ?: return null
+        val url = normalizeMediaUrl(raw)
+        val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
+        return url.takeIf { it.startsWith("https://") && host.isNotBlank() }
     }
 
     private fun normalizeMediaUrl(raw: String): String = when {
