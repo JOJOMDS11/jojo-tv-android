@@ -367,6 +367,9 @@ private fun mergeLinkedFightCard(
 private const val AEW_WORLDS_END_ARTWORK =
     "https://s.yimg.com/lo/mysterio/api/e3f5a4126d4f4cc9cb066616d0f6999684f6444f8d85c76cfd4da4177711bb1f/lightyear_networkapi/resizefill_w1024_h576%3Bquality_80%3Bformat_webp/https%3A/media.zenfs.com/en/wrestle_zone_910/ce0067dfbf8b93443ce98f2b9c79d376.jpg"
 
+private const val NXT_TLC_2026_ARTWORK =
+    "https://www.wwe.com/f/styles/wwe_16_9_xl/public/2026/12/20261212_NXTTLC26_FC.jpg"
+
 private fun readLegacyPersonalRatings(prefs: android.content.SharedPreferences): Map<String, Int> = runCatching {
     val json = JSONObject(prefs.getString("jojo_tv_personal_ratings_v1", "{}").orEmpty())
     val result = mutableMapOf<String, Int>()
@@ -828,8 +831,16 @@ fun JojoTvApp() {
     }
 
     fun productWithCover(product: PpvProduct): PpvProduct {
+        val productTitle = normalizeArtworkTitle(product.title)
+        val productDate = product.eventDate.take(10)
+        val nxtTlc2026 = productTitle.contains("nxttlc") &&
+            (productTitle.contains("2026") || productDate == "2026-12-12" ||
+                product.eventId.contains("nxt-tlc-2026", true))
+        // O produto da loja pode carregar uma URL antiga/não funcional. Para este
+        // evento, a arte oficial do WWE.com tem prioridade mesmo quando já existe poster_url.
+        if (nxtTlc2026) return product.copy(posterUrl = NXT_TLC_2026_ARTWORK)
         val worldsEndCover = if (product.company.equals("AEW", true) &&
-            normalizeArtworkTitle(product.title).contains("worldsend")) AEW_WORLDS_END_ARTWORK else ""
+            productTitle.contains("worldsend")) AEW_WORLDS_END_ARTWORK else ""
         if (worldsEndCover.isNotBlank()) return product.copy(posterUrl = worldsEndCover)
         if (product.posterUrl.isNotBlank()) return product
         val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
@@ -940,7 +951,17 @@ fun JojoTvApp() {
                         ownedProducts.clear()
                         ownedProducts.addAll(mine)
                     },
-                    onFailure = { problems += "compras: ${it.message ?: "falha ao carregar"}" },
+                    onFailure = { error ->
+                        // Compras/Oracle não são parte do catálogo público. Uma recusa
+                        // temporária aqui não transforma uma atualização do Acervo em parcial
+                        // e nunca apaga os acessos que a TV já tinha carregado.
+                        accountMessage = when {
+                            error is ApiException && error.status == 401 && error.code == "TV_DEVICE_INVALID" ->
+                                "A conta precisa validar novamente o vínculo desta TV. Os acessos já carregados foram preservados."
+                            else ->
+                                "Não foi possível sincronizar as compras agora. Os acessos já carregados foram preservados."
+                        }
+                    },
                 )
 
                 companyEvents = emptyList()
