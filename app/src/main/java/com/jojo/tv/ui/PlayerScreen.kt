@@ -1838,7 +1838,8 @@ fun PlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         val direction = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
-                        val step = 10 * (1 + (event.repeatCount / 4).coerceAtMost(5)) * direction
+                        val seekSeconds = intArrayOf(10, 15, 20, 30, 45, 60, 90, 120)
+                        val step = seekSeconds[(event.repeatCount / 3).coerceIn(0, seekSeconds.lastIndex)] * direction
                         web.evaluateJavascript(bilibiliNavScript("kind")) { raw ->
                             when (raw?.trim('"')) {
                                 "slider" -> web.evaluateJavascript(transportScript("seek", step)) { result ->
