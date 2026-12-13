@@ -75,6 +75,7 @@ import java.util.concurrent.TimeUnit
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.jojo.tv.data.PlaybackGrant
+import com.jojo.tv.data.OkRuStreamResolver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -1197,6 +1198,14 @@ fun PlayerScreen(
     val host = remember(grant.url) { runCatching { java.net.URI(grant.url).host?.lowercase().orEmpty() }.getOrDefault("") }
     val isBilibili = host == "bilibili.tv" || host.endsWith(".bilibili.tv")
     val isOkRu = host == "ok.ru" || host.endsWith(".ok.ru")
+    var okRuResolvedUrl by remember(grant.url) { mutableStateOf("") }
+    var okRuResolvedType by remember(grant.url) { mutableStateOf("mp4") }
+    var okRuResolvedQuality by remember(grant.url) { mutableStateOf("") }
+    var okRuResolving by remember(grant.url) { mutableStateOf(grant.type == "iframe" && isOkRu) }
+    var okRuResolveError by remember(grant.url) { mutableStateOf("") }
+    val okRuNativePlayback = grant.type == "iframe" && isOkRu && okRuResolvedUrl.isNotBlank()
+    val effectivePlaybackType = if (okRuNativePlayback) okRuResolvedType else grant.type
+    val effectivePlaybackUrl = if (okRuNativePlayback) okRuResolvedUrl else grant.url
     var pageLoading by remember(grant.url) { mutableStateOf(grant.type == "iframe") }
     var webError by remember(grant.url) { mutableStateOf("") }
     var webRendererGone by remember(grant.url) { mutableStateOf(false) }
@@ -1286,6 +1295,26 @@ fun PlayerScreen(
     var transportInfo by remember(grant.sessionToken) { mutableStateOf<TransportInfo?>(null) }
     var transportBarVisible by remember(grant.sessionToken) { mutableStateOf(false) }
     var transportKick by remember(grant.sessionToken) { mutableStateOf(0) }
+
+    LaunchedEffect(grant.url, isOkRu) {
+        if (grant.type != "iframe" || !isOkRu) return@LaunchedEffect
+        okRuResolving = true
+        okRuResolveError = ""
+        try {
+            val resolved = OkRuStreamResolver.resolve(grant.url)
+            okRuResolvedUrl = resolved.url
+            okRuResolvedType = resolved.type
+            okRuResolvedQuality = resolved.quality
+            transportToast = (transportToast.first + 1) to "OK.RU NATIVO · " + resolved.quality
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            okRuResolveError = error.message ?: "Não foi possível resolver o vídeo do OK.ru."
+            transportToast = (transportToast.first + 1) to "OK.ru: " + okRuResolveError.take(100) + " · usando embed"
+        } finally {
+            okRuResolving = false
+        }
+    }
 
     // Lê posição/estado do vídeo da página e atualiza a barra própria. kick = true reinicia o tempo de exibição.
     fun refreshTransportBar(web: WebView, kick: Boolean) {
@@ -1570,10 +1599,10 @@ fun PlayerScreen(
             }
         }
     }
-    DisposableEffect(grant.sessionToken, grant.type) {
+    DisposableEffect(grant.sessionToken, effectivePlaybackType, effectivePlaybackUrl) {
         PlayerOverlayKeys.onToggle = { overlaysVisible = !overlaysVisible }
         PlayerCursorKeys.onKey = cursorHandler@{ event ->
-            if (grant.type != "iframe") {
+            if (effectivePlaybackType != "iframe") {
                 val exo = nativePlayerHolder[0] ?: return@cursorHandler false
                 val code = event.keyCode
                 // Desligado: deixe o controle padrão do Media3 receber setas/OK. Azul alterna para o player JOJO.
@@ -1980,8 +2009,8 @@ fun PlayerScreen(
         transportToast = transportToast.first to ""
     }
     // Autoplay web: uma tentativa play e um único toque de fallback, sem cliques repetidos.
-    LaunchedEffect(grant.url, pageLoading) {
-        if (grant.type != "iframe" || pageLoading) return@LaunchedEffect
+    LaunchedEffect(grant.url, pageLoading, okRuResolving, okRuNativePlayback) {
+        if (grant.type != "iframe" || pageLoading || okRuResolving || okRuNativePlayback) return@LaunchedEffect
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val web = webHolder[0] ?: return@LaunchedEffect
         val root = webRootHolder[0] ?: return@LaunchedEffect
@@ -2066,9 +2095,9 @@ fun PlayerScreen(
         hintVisible = false
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        when (grant.type) {
+        when (effectivePlaybackType) {
             "mp4", "file", "hls", "dash" -> {
-                val player = remember(grant.url, mediaHttpClient) {
+                val player = remember(effectivePlaybackUrl, effectivePlaybackType, mediaHttpClient, okRuNativePlayback) {
                     val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                     val memoryClassMb = activityManager?.memoryClass ?: 128
                     val targetBufferBytes = when {
@@ -2084,16 +2113,26 @@ fun PlayerScreen(
                     val displayMetrics = context.resources.displayMetrics
                     val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
                     val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
+                    val maxVideoWidth = if (okRuNativePlayback) 1280 else maxDisplayWidth
+                    val maxVideoHeight = if (okRuNativePlayback) 720 else maxDisplayHeight
                     val trackSelector = DefaultTrackSelector(context).apply {
                         setParameters(
                             buildUponParameters()
-                                .setMaxVideoSize(maxDisplayWidth, maxDisplayHeight)
+                                .setMaxVideoSize(maxVideoWidth, maxVideoHeight)
                                 .build()
                         )
                     }
                     val renderersFactory = DefaultRenderersFactory(context)
                         .setEnableDecoderFallback(true)
+                    val okRuHeaders = if (okRuNativePlayback) {
+                        mapOf(
+                            "User-Agent" to OkRuStreamResolver.USER_AGENT,
+                            "Referer" to "${OkRuStreamResolver.ORIGIN}/",
+                            "Origin" to OkRuStreamResolver.ORIGIN,
+                        )
+                    } else emptyMap()
                     val mediaDataSourceFactory = OkHttpDataSource.Factory(mediaHttpClient)
+                        .setDefaultRequestProperties(okRuHeaders)
                     val mediaSourceFactory = DefaultMediaSourceFactory(context)
                         .setDataSourceFactory(mediaDataSourceFactory)
                     ExoPlayer.Builder(context, renderersFactory)
@@ -2109,14 +2148,14 @@ fun PlayerScreen(
                             true,
                         )
                         setHandleAudioBecomingNoisy(true)
-                        val itemBuilder = MediaItem.Builder().setUri(grant.url)
-                        when (grant.type) {
+                        val itemBuilder = MediaItem.Builder().setUri(effectivePlaybackUrl)
+                        when (effectivePlaybackType) {
                             "hls" -> itemBuilder.setMimeType("application/x-mpegURL")
                             "dash" -> itemBuilder.setMimeType("application/dash+xml")
                             "mp4" -> itemBuilder.setMimeType("video/mp4")
                             else -> Unit
                         }
-                        if (grant.type == "hls" || grant.type == "dash") {
+                        if (effectivePlaybackType == "hls" || effectivePlaybackType == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
                                     .setTargetOffsetMs(30_000L)
@@ -2178,6 +2217,13 @@ fun PlayerScreen(
 
                         override fun onPlayerError(error: PlaybackException) {
                             nativeBuffering = false
+                            if (okRuNativePlayback) {
+                                okRuResolveError = error.localizedMessage ?: "Falha ao reproduzir o arquivo direto."
+                                okRuResolvedUrl = ""
+                                nativeError = "O fluxo direto do OK.ru falhou. Voltando ao player incorporado."
+                                transportToast = (transportToast.first + 1) to "Falha no fluxo direto · voltando ao embed OK.ru"
+                                return
+                            }
                             nativeLastLoadError = error.javaClass.simpleName
                             nativeError = error.localizedMessage
                                 ?: error.cause?.localizedMessage
@@ -2248,7 +2294,7 @@ fun PlayerScreen(
                     player.playWhenReady = true
                     player.play()
                 }
-                LaunchedEffect(player, grant.url, jojoControlsEnabled, overlaysVisible) {
+                LaunchedEffect(player, effectivePlaybackUrl, jojoControlsEnabled, overlaysVisible) {
                     if (!jojoControlsEnabled && !overlaysVisible) return@LaunchedEffect
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
@@ -2343,6 +2389,19 @@ fun PlayerScreen(
                 }
             }
             "iframe" -> {
+                if (isOkRu && okRuResolving) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.size(42.dp),
+                            factory = { viewContext -> ProgressBar(viewContext).apply { isIndeterminate = true } },
+                        )
+                        androidx.tv.material3.Text("Preparando reprodução nativa do OK.ru em HD…", color = Color.White)
+                    }
+                } else {
                 val host = runCatching { java.net.URI(grant.url).host?.lowercase().orEmpty() }.getOrDefault("")
                 if (host.isBlank() || host !in grant.allowedHosts) {
                     androidx.tv.material3.Text(
@@ -2560,10 +2619,11 @@ fun PlayerScreen(
                         },
                     )
                 }
+                }
             }
             else -> androidx.tv.material3.Text("Tipo de player não suportado.", color = Color.White, modifier = Modifier.align(Alignment.Center))
         }
-        if (pageLoading && grant.type == "iframe" && !isBilibili && webError.isBlank()) {
+        if (pageLoading && effectivePlaybackType == "iframe" && !isBilibili && webError.isBlank()) {
             AndroidView(
                 modifier = Modifier.align(Alignment.Center).size(42.dp),
                 factory = { viewContext -> ProgressBar(viewContext).apply { isIndeterminate = true } },
@@ -2579,7 +2639,7 @@ fun PlayerScreen(
         }
         if (overlaysVisible) {
             val memoryLabel = if (availableMemoryMb >= 0L) "RAM livre ${availableMemoryMb}MB" else "RAM —"
-            val diagnosticLine = if (grant.type in setOf("mp4", "file", "hls", "dash")) {
+            val diagnosticLine = if (effectivePlaybackType in setOf("mp4", "file", "hls", "dash")) {
                 val bufferedSeconds = ((nativeBuffered - nativePosition).coerceAtLeast(0L) / 1000L)
                 "NET ${formatBitrate(nativeBandwidthBps)} · BUF ${bufferedSeconds}s · DEC ${nativeDecoder} · RES ${nativeResolution} · DROP ${nativeDroppedFrames} · REBUFFER ${nativeBufferingCount}/${nativeBufferingTotalMs / 1000L}s · $memoryLabel"
             } else {
@@ -2593,7 +2653,7 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 androidx.tv.material3.Text(
-                    (if (jojoControlsEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
+                    (if (okRuNativePlayback) "OK.RU NATIVO · ${okRuResolvedQuality} · " else if (jojoControlsEnabled) "PLAYER JOJO · " else "JOJO WATCH · ") + grant.title,
                     color = Color.White,
                     fontSize = 13.sp,
                 )
@@ -2611,12 +2671,12 @@ fun PlayerScreen(
                 onClick = {
                     jojoControlsEnabled = true
                     overlaysVisible = true
-                    if (grant.type == "iframe") setWebNavMode(true)
+                    if (effectivePlaybackType == "iframe") setWebNavMode(true)
                 },
             ) {
                 androidx.tv.material3.Text("ATIVAR CONTROLES JOJO")
             }
-        } else if (grant.type == "iframe") {
+        } else if (effectivePlaybackType == "iframe") {
             Column(
                 modifier = Modifier.align(Alignment.TopEnd).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),

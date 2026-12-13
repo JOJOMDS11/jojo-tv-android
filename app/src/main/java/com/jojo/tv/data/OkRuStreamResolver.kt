@@ -21,8 +21,8 @@ data class OkRuResolvedStream(
  * A reprodução fica a cargo do Media3, não do Chromium/WebView.
  */
 object OkRuStreamResolver {
-    private const val ORIGIN = "https://ok.ru"
-    private const val USER_AGENT =
+    const val ORIGIN = "https://ok.ru"
+    const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val client by lazy {
@@ -215,7 +215,6 @@ object OkRuStreamResolver {
         return variants
             .filter { it.height <= 720 }
             .maxByOrNull { it.height }
-            ?: variants.minByOrNull { it.height }
     }
 
     private fun normalizeMediaUrl(raw: String): String = when {
