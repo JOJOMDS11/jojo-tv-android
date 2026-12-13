@@ -2506,18 +2506,19 @@ private fun HomeScreen(
     onShowStore: () -> Unit,
     onOpenCompany: (String) -> Unit,
 ) {
-    val playableWithArtwork = remember(events) {
-        // Recent entries can have an official poster before the archive video is linked.
-        events.filter { it.thumbnail.isNotBlank() }
+    val recentEvents = remember(events) {
+        // O repositório já limita os eventos recentes. Não descartar um show só porque
+        // o feed ainda não publicou um pôster; RemoteCover mantém o card identificável.
+        events
     }
-    val featured = remember(playableWithArtwork) {
-        playableWithArtwork.filter { it.availableVideoSources().isNotEmpty() }.maxByOrNull { it.date }
+    val featured = remember(recentEvents) {
+        recentEvents.filter { it.availableVideoSources().isNotEmpty() }.maxByOrNull { it.date }
     }
-    val latestPpv = remember(playableWithArtwork) {
-        playableWithArtwork.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
+    val latestPpv = remember(recentEvents) {
+        recentEvents.filter { it.isPpv }.sortedByDescending { it.date }.take(15)
     }
-    val latestNews = remember(playableWithArtwork) {
-        playableWithArtwork.sortedWith(
+    val latestNews = remember(recentEvents) {
+        recentEvents.sortedWith(
             compareByDescending<LibraryEvent> { it.date.take(10) }.thenBy { it.title }
         ).take(15)
     }
@@ -2541,7 +2542,7 @@ private fun HomeScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("NOVIDADES", "Últimos shows com vídeo", onShowNews)
+                SectionHeader("NOVIDADES", "Últimos shows e eventos adicionados", onShowNews)
                 EventRail(latestNews, onOpenEvent)
             }
         }
