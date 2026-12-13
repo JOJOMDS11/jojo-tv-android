@@ -53,6 +53,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val approvedByIdentity: Map<String, List<LibraryVideoSource>>,
         val manualAddedById: Map<String, List<LibraryVideoSource>>,
         val manualAddedByIdentity: Map<String, List<LibraryVideoSource>>,
+        val artworkById: Map<String, String>,
+        val artworkByIdentity: Map<String, String>,
         val removedById: Map<String, Set<String>>,
         val removedByIdentity: Map<String, Set<String>>,
         val extras: List<LibraryEvent>,
@@ -67,6 +69,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         val approvedByIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
         val manualAddedById = mutableMapOf<String, List<LibraryVideoSource>>()
         val manualAddedByIdentity = mutableMapOf<String, List<LibraryVideoSource>>()
+        val artworkById = mutableMapOf<String, String>()
+        val artworkByIdentity = mutableMapOf<String, String>()
         val removedById = mutableMapOf<String, Set<String>>()
         val removedByIdentity = mutableMapOf<String, Set<String>>()
         val identityById = mutableMapOf<String, String>()
@@ -125,6 +129,17 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 while (keys.hasNext()) {
                     val id = keys.next()
                     val edit = edits.optJSONObject(id) ?: continue
+                    val manualArtwork = httpsOnly(
+                        firstNonBlank(
+                            edit, "thumbnailUrl", "thumbnail_url", "thumbnail",
+                            "posterUrl", "poster_url", "event_poster_url",
+                            "imageUrl", "image_url", "coverUrl", "cover_url",
+                        )
+                    )
+                    if (manualArtwork.isNotBlank()) {
+                        artworkById[id] = manualArtwork
+                        sourceIdentityFromEditId(id)?.let { artworkByIdentity[it] = manualArtwork }
+                    }
                     val added = parseVideoSources(edit.optJSONArray("added"))
                     val removed = edit.optJSONArray("removed")
                     val removedKeys = buildSet {
@@ -190,7 +205,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
         val result = SourceCatalogue(
             byId, byIdentity, approvedById, approvedByIdentity,
-            manualAddedById, manualAddedByIdentity, removedById, removedByIdentity, extras, addedAtById,
+            manualAddedById, manualAddedByIdentity, artworkById, artworkByIdentity,
+            removedById, removedByIdentity, extras, addedAtById,
         )
         if (complete) sourceCache.put("feed", result)
         result
@@ -257,7 +273,14 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
     private fun enrichEventSources(event: LibraryEvent, catalogue: SourceCatalogue): LibraryEvent {
         val sources = sourcesForEvent(event, catalogue)
+        val identity = sourceIdentity(event.company, event.date, event.title)
+        val manualArtwork = catalogue.artworkById[event.id]
+            ?: identity?.let { catalogue.artworkByIdentity[it] }
+        val sourceArtwork = sources.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty()
+        val artwork = manualArtwork?.takeIf(String::isNotBlank)
+            ?: event.thumbnail.ifBlank { sourceArtwork }
         return event.copy(
+            thumbnail = artwork,
             sources = sources,
             hasExternalSources = event.hasExternalSources || sources.isNotEmpty(),
             bilibiliUrl = event.bilibiliUrl.ifBlank { sources.firstOrNull { it.provider == "bilibili" }?.url.orEmpty() },
@@ -330,6 +353,8 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
 
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            .format(java.util.Date())
         val enriched = results.map { event ->
             enrichEventSources(event, feed).copy(
                 addedAtMillis = addedAtById[event.id] ?: event.addedAtMillis,
@@ -352,7 +377,9 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
         // Recent editorial rows stay visible while their video source is being linked.
         val sorted = sortNewsEvents(enriched.filter {
-            it.hasPlayableCatalogVideo() || (it.date.take(10) >= recentCutoff && it.thumbnail.isNotBlank())
+            val eventDate = it.date.take(10)
+            it.hasPlayableCatalogVideo() ||
+                (eventDate >= recentCutoff && (it.thumbnail.isNotBlank() || eventDate <= today))
         })
         if (sorted.isNotEmpty()) libraryCache.put("home", sorted)
         sorted
@@ -555,8 +582,12 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
         }
         val recentCutoff = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             .format(java.util.Date(System.currentTimeMillis() - 60L * 24L * 60L * 60L * 1000L))
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            .format(java.util.Date())
         return sortEvents(enriched.filter {
-            it.hasPlayableCatalogVideo() || (it.date.take(10) >= recentCutoff && it.thumbnail.isNotBlank())
+            val eventDate = it.date.take(10)
+            it.hasPlayableCatalogVideo() ||
+                (eventDate >= recentCutoff && (it.thumbnail.isNotBlank() || eventDate <= today))
         })
     }
 
@@ -584,8 +615,15 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
             title = title,
             date = row.optString("date"),
             year = row.optInt("year"),
-            thumbnail = httpsOnly(firstNonBlank(row, "thumbnail", "poster", "poster_url", "image_url", "event_poster_url"))
-                .ifBlank { schedulePosterFallback(row.optString("id"), title, row.optString("date").take(10)) },
+            thumbnail = httpsOnly(
+                firstNonBlank(
+                    row,
+                    "thumbnail", "thumbnailUrl", "thumbnail_url",
+                    "poster", "posterUrl", "poster_url", "event_poster_url",
+                    "image", "imageUrl", "image_url", "photo_url", "photoUrl",
+                    "cover", "coverUrl", "cover_url",
+                )
+            ).ifBlank { schedulePosterFallback(row.optString("id"), title, row.optString("date").take(10)) },
             description = firstNonBlank(row, "description", "summary", "synopsis"),
             durationSeconds = row.optDouble("duration", 0.0),
             publicPlaybackUrl = publicSource.first,
@@ -1249,6 +1287,9 @@ class LibraryRepository(private val api: NetworkApi = NetworkApi()) {
                 url = finalUrl,
                 playbackType = playbackType,
                 allowedHosts = allowedHosts,
+                thumbnail = httpsOnly(
+                    firstNonBlank(item, "thumbnail", "thumbnailUrl", "thumbnail_url", "thumb", "image_url", "poster_url")
+                ),
             )
             if (output.none { it.url == source.url }) output += source
         }
