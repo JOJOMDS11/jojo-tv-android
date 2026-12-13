@@ -2149,13 +2149,13 @@ fun PlayerScreen(
                         )
                         setHandleAudioBecomingNoisy(true)
                         val itemBuilder = MediaItem.Builder().setUri(effectivePlaybackUrl)
-                        when (grant.type) {
+                        when (effectivePlaybackType) {
                             "hls" -> itemBuilder.setMimeType("application/x-mpegURL")
                             "dash" -> itemBuilder.setMimeType("application/dash+xml")
                             "mp4" -> itemBuilder.setMimeType("video/mp4")
                             else -> Unit
                         }
-                        if (grant.type == "hls" || grant.type == "dash") {
+                        if (effectivePlaybackType == "hls" || effectivePlaybackType == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
                                     .setTargetOffsetMs(30_000L)
