@@ -215,7 +215,6 @@ object OkRuStreamResolver {
         return variants
             .filter { it.height <= 720 }
             .maxByOrNull { it.height }
-            ?: variants.minByOrNull { it.height }
     }
 
     private fun normalizeMediaUrl(raw: String): String = when {
