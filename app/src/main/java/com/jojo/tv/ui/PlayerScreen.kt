@@ -410,6 +410,12 @@ private const val TRANSPORT_JS = """
 (function (cmd, arg) {
   // Search the top document, open shadow roots, and same-origin frames. Cross-origin
   // frames are reported by diag(), but are deliberately not pierced.
+  if (cmd === 'info') {
+    var cv = window.__jojoTransportVideo;
+    if (cv && cv.isConnected && cv.getBoundingClientRect().width >= 80) {
+      return 'info:' + Math.round(cv.currentTime || 0) + ':' + (isFinite(cv.duration) ? Math.round(cv.duration) : 0) + ':' + (cv.paused ? 1 : 0) + ':' + cv.readyState;
+    }
+  }
   var videos = [], frames = [], shadowCount = 0, roots = [{ root: document, label: 'top' }], seen = [];
   while (roots.length && roots.length < 40) {
     var entry = roots.shift(), root = entry.root;
@@ -473,6 +479,7 @@ private const val TRANSPORT_JS = """
   if (cmd === 'diag') return diag();
   if (selected < 0) return 'none';
   var v = videos[selected].video;
+  window.__jojoTransportVideo = v;
   var go = function () {
     try {
       v.__jojoPlayError = '';
@@ -502,41 +509,6 @@ private const val TRANSPORT_JS = """
 })(__CMD__, __ARG__);
 """
 
-/** Procura o botão de play (ou o próprio vídeo) e devolve "x,y,larguraViewport,alturaViewport" em px CSS. */
-private const val TRANSPORT_INFO_JS = """
-(function () {
-  // Barra de progresso consulta apenas os elementos <video> conhecidos. Não precisa
-  // redescobrir iframes e shadow roots a cada segundo enquanto a barra está visível.
-  var docs = [document], seen = [];
-  while (docs.length && seen.length < 12) {
-    var doc = docs.shift();
-    if (!doc || seen.indexOf(doc) >= 0) continue;
-    seen.push(doc);
-    var frames = doc.querySelectorAll ? doc.querySelectorAll('iframe') : [];
-    for (var i = 0; i < frames.length; i++) {
-      try {
-        if (frames[i].contentDocument && frames[i].contentDocument.documentElement) docs.push(frames[i].contentDocument);
-      } catch (_) {}
-    }
-  }
-  var chosen = null, bestArea = -1;
-  for (var d = 0; d < seen.length; d++) {
-    var videos = seen[d].querySelectorAll ? seen[d].querySelectorAll('video') : [];
-    for (var j = 0; j < videos.length; j++) {
-      var video = videos[j], rect = video.getBoundingClientRect();
-      if (rect.width < 80 || rect.height < 45) continue;
-      var style = (video.ownerDocument.defaultView || window).getComputedStyle(video);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) === 0) continue;
-      var area = rect.width * rect.height;
-      if (area > bestArea) { chosen = video; bestArea = area; }
-    }
-  }
-  if (!chosen) return 'none';
-  var duration = isFinite(chosen.duration) ? Math.round(chosen.duration) : 0;
-  return 'info:' + Math.round(chosen.currentTime || 0) + ':' + duration + ':' +
-    (chosen.paused ? 1 : 0) + ':' + chosen.readyState;
-})();
-"""
 
 private const val FIND_PLAY_JS = """
 (function () {
@@ -790,8 +762,36 @@ private const val WEB_PLAYER_NAV_JS = """
     return r.width>=8&&r.height>=6&&r.right>0&&r.bottom>0&&r.left<(v.innerWidth||99999)&&r.top<(v.innerHeight||99999);
   }
   function slider(el){return (el.tagName==='INPUT'&&String(el.type).toLowerCase()==='range')||(el.getAttribute&&el.getAttribute('role')==='slider')||/(progress|seek|timebar|scrubber)/i.test(cls(el)+' '+label(el));}
+  function playerRects(){
+    var map=[];
+    roots().forEach(function(root){
+      if(!root.querySelectorAll)return;
+      var d=root.nodeType===9?root:root.ownerDocument; if(!d)return;
+      var ns=root.querySelectorAll('video,iframe');
+      for(var i=0;i<ns.length;i++){
+        var r=ns[i].getBoundingClientRect(); if(r.width<160||r.height<90)continue;
+        var a=r.width*r.height,m=null;
+        for(var k=0;k<map.length;k++)if(map[k].d===d){m=map[k];break;}
+        if(!m)map.push({d:d,r:r,a:a}); else if(a>m.a){m.r=r;m.a=a;}
+      }
+    });
+    return map;
+  }
+  function insidePlayer(e,map){
+    var d=e.ownerDocument||document,rr=null;
+    for(var k=0;k<map.length;k++)if(map[k].d===d){rr=map[k].r;break;}
+    if(!rr)return true;
+    var r=e.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,pad=12;
+    return cx>=rr.left-pad&&cx<=rr.right+pad&&cy>=rr.top-pad&&cy<=rr.bottom+pad;
+  }
+  function leavesPage(e){
+    if(!e||e.tagName!=='A')return false;
+    var h=(e.getAttribute('href')||'').trim();
+    return !!h&&h.charAt(0)!=='#'&&!/^javascript:/i.test(h);
+  }
   function controls(forceRoots){
     if(forceRoots)roots(true);
+    var pmap=playerRects();
     var sel='button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title],[class*="play"],[class*="pause"],[class*="control"],[class*="quality"],[class*="resolution"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="progress"],[class*="seek"],[class*="scrubber"],[class*="speed"],[class*="close"],[class*="menu"],[class*="item"],[class*="btn"],[class*="option"],div,span';
     var out=[],seen=[];
     roots().forEach(function(root){
@@ -800,6 +800,7 @@ private const val WEB_PLAYER_NAV_JS = """
       for(var i=0;i<nodes.length;i++){
         var e=nodes[i],t=label(e),c=cls(e)+' '+t;
         if(seen.indexOf(e)>=0||!visible(e)||/^(BODY|HTML|VIDEO|IFRAME|SCRIPT|STYLE|OPTION)$/.test(e.tagName)||t.length>64)continue;
+        if(leavesPage(e)||!insidePlayer(e,pmap))continue;
         var semantic=e.matches('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title]');
         var custom=/(play|pause|control|quality|resolution|volume|fullscreen|setting|subtitle|audio|progress|seek|scrubber|speed|menu|close|exit)/i.test(c);
         var pointerLike = (e.tagName === 'DIV' || e.tagName === 'SPAN') && t.length > 0 &&
@@ -845,7 +846,7 @@ private const val WEB_PLAYER_NAV_JS = """
   if(cmd==='enter'){roots(true);styleFocus();S.enabled=true;reveal();var l=controls();if(!l.length)return 'none';var p=l.findIndex(function(e){return /(play|reproduzir|assistir|iniciar)/i.test(label(e));});return focus(l[p>=0?p:0]);}
   if(cmd==='up'||cmd==='down'||cmd==='left'||cmd==='right')return move(cmd);
   if(cmd==='kind'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;return !e?'none':slider(e)?'slider':'control';}
-  if(cmd==='activate'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;if(!e)return 'none';if(slider(e))return 'slider';try{var name=label(e);e.click();S.active=null;S.roots=null;return 'activated:'+name;}catch(_){return 'none';}}
+  if(cmd==='activate'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;if(!e)return 'none';if(slider(e))return 'slider';if(leavesPage(e))return 'none';try{var name=label(e);e.click();S.active=null;S.roots=null;return 'activated:'+name;}catch(_){return 'none';}}
   if(cmd==='exit'){S.enabled=false;try{if(S.active&&S.active.blur)S.active.blur();}catch(_){}S.active=null;S.styles.forEach(function(st){try{if(st.parentNode)st.parentNode.removeChild(st);}catch(_){}});S.styles=[];S.roots=null;return 'exit';}
   return 'none';
 })(__CMD__);
@@ -1252,7 +1253,7 @@ fun PlayerScreen(
 
     // Lê posição/estado do vídeo da página e atualiza a barra própria. kick = true reinicia o tempo de exibição.
     fun refreshTransportBar(web: WebView, kick: Boolean) {
-        web.evaluateJavascript(TRANSPORT_INFO_JS) { raw ->
+        web.evaluateJavascript(transportScript("info")) { raw ->
             val parts = raw?.trim('"').orEmpty().split(':')
             if (parts.size == 5 && parts[0] == "info") {
                 val paused = parts[3] == "1"
@@ -1267,6 +1268,13 @@ fun PlayerScreen(
             } else if (raw?.trim('"') == "none") {
                 transportInfo = null
             }
+        }
+    }
+    // Avança/volta o vídeo da página e mostra a barra (usado no modo azul quando nenhum botão está em foco).
+    fun seekWithBar(web: WebView, direction: Int, repeatCount: Int) {
+        val step = 10 * (1 + (repeatCount / 4).coerceAtMost(5)) * direction
+        web.evaluateJavascript(transportScript("seek", step)) { raw ->
+            if (raw?.trim('"').orEmpty().startsWith("seek-requested:")) refreshTransportBar(web, kick = true)
         }
     }
     val webHolder = remember { arrayOfNulls<WebView>(1) }
@@ -1662,6 +1670,7 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         val keyCode = event.keyCode
+                        val repeatCount = event.repeatCount
                         val command = when (keyCode) {
                             KeyEvent.KEYCODE_DPAD_UP -> "up"
                             KeyEvent.KEYCODE_DPAD_DOWN -> "down"
@@ -1683,13 +1692,19 @@ fun PlayerScreen(
                                 }
                             }
                         } else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            val dir = if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
                             web.evaluateJavascript(webPlayerNavScript("kind")) { raw ->
-                                if (raw?.trim('"') == "slider") {
-                                    dispatchWebPlayerKey(web, keyCode)
-                                } else {
-                                    web.evaluateJavascript(webPlayerNavScript(command)) { nav ->
+                                when (raw?.trim('"')) {
+                                    "slider" -> {
+                                        // A barra do provedor trata a seta; depois mostramos a nossa barra de progresso.
+                                        dispatchWebPlayerKey(web, keyCode)
+                                        web.postDelayed({ refreshTransportBar(web, kick = true) }, 250L)
+                                    }
+                                    // Nenhum botão em foco: ← → avançam/voltam o vídeo, como no modo normal.
+                                    "none" -> seekWithBar(web, dir, repeatCount)
+                                    else -> web.evaluateJavascript(webPlayerNavScript(command)) { nav ->
                                         val moved = nav?.trim('"').orEmpty()
-                                        if (moved == "none") dispatchWebPlayerKey(web, keyCode)
+                                        if (moved == "none") seekWithBar(web, dir, repeatCount)
                                         else transportToast = (transportToast.first + 1) to moved.removePrefix("focus:")
                                     }
                                 }
@@ -2620,4 +2635,3 @@ fun PlayerScreen(
         }
     }
 }
-
