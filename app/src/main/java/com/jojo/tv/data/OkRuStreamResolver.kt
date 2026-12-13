@@ -21,7 +21,7 @@ data class OkRuResolvedStream(
  * A reprodução fica a cargo do Media3, não do Chromium/WebView.
  */
 object OkRuStreamResolver {
-    private const val ORIGIN = "https://ok.ru"
+    const val ORIGIN = "https://ok.ru"
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
