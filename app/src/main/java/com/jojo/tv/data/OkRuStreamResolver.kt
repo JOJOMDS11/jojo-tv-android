@@ -88,7 +88,11 @@ object OkRuStreamResolver {
         val data = metadata ?: throw IOException("O OK.ru não entregou os metadados do vídeo.")
         // Preferir o manifesto HLS: quando ele contém variantes, o Media3 adapta
         // a resolução ao throughput real. MP4 fica como fallback de qualidade fixa.
-        val hls = hlsManifestUrl(data)
+        val hls = hlsManifestUrl(
+            data.optString("hlsManifestUrl"),
+            data.optString("hlsMasterPlaylistUrl"),
+            data.optString("ondemandHls"),
+        )
         if (hls != null) {
             return@withContext OkRuResolvedStream(hls, "hls", "HLS adaptativo")
         }
@@ -219,12 +223,13 @@ object OkRuStreamResolver {
             .maxByOrNull { it.height }
     }
 
-    internal fun hlsManifestUrl(metadata: JSONObject): String? {
-        val raw = sequenceOf(
-            metadata.optString("hlsManifestUrl"),
-            metadata.optString("hlsMasterPlaylistUrl"),
-            metadata.optString("ondemandHls"),
-        ).firstOrNull { it.isNotBlank() && it != "null" } ?: return null
+    internal fun hlsManifestUrl(
+        hlsManifestUrl: String?,
+        hlsMasterPlaylistUrl: String?,
+        ondemandHls: String?,
+    ): String? {
+        val raw = sequenceOf(hlsManifestUrl, hlsMasterPlaylistUrl, ondemandHls)
+            .firstOrNull { !it.isNullOrBlank() && it != "null" } ?: return null
         val url = normalizeMediaUrl(raw)
         val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
         return url.takeIf { it.startsWith("https://") && host.isNotBlank() }
