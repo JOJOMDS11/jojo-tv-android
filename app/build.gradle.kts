@@ -31,7 +31,14 @@ android {
         buildConfigField("String", "TV_CONNECT_BASE", "\"https://wrestling-collection.pwlover.workers.dev/tv/connect\"")
     }
 
-    buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("release"); isMinifyEnabled = false } }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
 
     buildFeatures {
         compose = true
@@ -73,6 +80,7 @@ dependencies {
     // JOJO WATCH native playback foundation: MP4 + HLS + DASH.
     val media3 = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")
