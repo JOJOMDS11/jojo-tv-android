@@ -101,6 +101,8 @@ data class LibraryVideoSource(
     /** mp4/file/hls/dash usam Media3; iframe abre no WebView controlado da JOJO TV. */
     val playbackType: String,
     val allowedHosts: Set<String> = emptySet(),
+    /** Miniatura fornecida pela própria fonte, usada quando o catálogo não tem pôster do evento. */
+    val thumbnail: String = "",
 )
 
 /** True only when the server says this PPV is live or a complete start/end window contains now. */
