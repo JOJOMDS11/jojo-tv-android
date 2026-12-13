@@ -1208,6 +1208,15 @@ fun PlayerScreen(
     var okRuHlsFailed by remember(grant.url) { mutableStateOf(false) }
     var resumePositionMs by remember(grant.url) { mutableStateOf(grant.startPositionMillis) }
     var showQualityDialog by remember(grant.url) { mutableStateOf(false) }
+    val qualityFirstFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(showQualityDialog) {
+        if (showQualityDialog) {
+            // O Dialog do Compose é criado em outra janela; espera o primeiro botão
+            // entrar na árvore de foco antes de pedir foco (Android TV/controle remoto).
+            delay(180L)
+            runCatching { qualityFirstFocusRequester.requestFocus() }
+        }
+    }
     var okRuResolving by remember(grant.url) { mutableStateOf(grant.type == "iframe" && isOkRu) }
     var okRuResolveError by remember(grant.url) { mutableStateOf("") }
     val okRuNativePlayback = grant.type == "iframe" && isOkRu && okRuResolvedUrl.isNotBlank()
@@ -2460,7 +2469,10 @@ fun PlayerScreen(
                             )
                             listOf(OkRuStreamResolver.AUTO, 360, 480, 720, 1080).forEach { height ->
                                 androidx.tv.material3.Button(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().then(
+                                        if (height == OkRuStreamResolver.AUTO) Modifier.focusRequester(qualityFirstFocusRequester)
+                                        else Modifier
+                                    ),
                                     onClick = {
                                         resumePositionMs = nativePlayerHolder[0]?.currentPosition?.coerceAtLeast(0L) ?: resumePositionMs
                                         showQualityDialog = false
