@@ -22,7 +22,7 @@ data class OkRuResolvedStream(
  */
 object OkRuStreamResolver {
     const val ORIGIN = "https://ok.ru"
-    private const val USER_AGENT =
+    const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val client by lazy {
