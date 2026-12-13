@@ -35,7 +35,7 @@ object OkRuStreamResolver {
             .build()
     }
 
-    suspend fun resolve(sourceUrl: String): OkRuResolvedStream = withContext(Dispatchers.IO) {
+    suspend fun resolve(sourceUrl: String, maxHeight: Int = 720): OkRuResolvedStream = withContext(Dispatchers.IO) {
         val videoId = Regex("""/video(?:embed)?/(\d{8,})(?:[-/?]|$)""", RegexOption.IGNORE_CASE)
             .find(sourceUrl)?.groupValues?.getOrNull(1)
             ?: throw IOException("O link do OK.ru não contém um ID de vídeo reconhecido.")
@@ -87,7 +87,7 @@ object OkRuStreamResolver {
 
         val data = metadata ?: throw IOException("O OK.ru não entregou os metadados do vídeo.")
         val variants = parseVariants(data)
-        val chosen = selectPreferredVariant(variants)
+        val chosen = selectPreferredVariant(variants, maxHeight)
         if (chosen != null) {
             val safeUrl = normalizeMediaUrl(chosen.url)
             val host = runCatching { URI(safeUrl).host.orEmpty() }.getOrDefault("")
@@ -210,10 +210,10 @@ object OkRuStreamResolver {
         }
     }
 
-    internal fun selectPreferredVariant(variants: List<OkRuVideoVariant>): OkRuVideoVariant? {
+    internal fun selectPreferredVariant(variants: List<OkRuVideoVariant>, maxHeight: Int = 720): OkRuVideoVariant? {
         if (variants.isEmpty()) return null
         return variants
-            .filter { it.height <= 720 }
+            .filter { it.height <= maxHeight.coerceAtLeast(144) }
             .maxByOrNull { it.height }
     }
 
