@@ -452,6 +452,7 @@ fun JojoTvApp() {
     var legendaryMatches by remember { mutableStateOf<List<LegendaryMatch>>(emptyList()) }
     var legendaryEvents by remember { mutableStateOf<Map<String, LibraryEvent>>(emptyMap()) }
     var legendaryLoading by remember { mutableStateOf(false) }
+    var individualMatchesLoading by remember { mutableStateOf(false) }
     var legendaryProgress by remember { mutableStateOf("") }
     var legendaryError by remember { mutableStateOf("") }
     var legendaryRefreshKey by remember { mutableStateOf(0) }
@@ -1660,6 +1661,7 @@ fun JojoTvApp() {
             val lightToken = deviceToken
             if (lightToken.isNullOrBlank() ||
                 (legendaryMatches.isNotEmpty() && individualMatchesError.isBlank())) return@LaunchedEffect
+            individualMatchesLoading = true
             try {
                 val loadedLight = repository.loadLegendaryWithIndividual(lightToken)
                 individualMatches = loadedLight.second
@@ -1678,6 +1680,7 @@ fun JojoTvApp() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { /* sem lutas nesta tela; o Explorar mostra o erro */ }
+            finally { individualMatchesLoading = false }
             return@LaunchedEffect
         }
         val token = deviceToken
@@ -1957,6 +1960,7 @@ fun JojoTvApp() {
                     legendaryMatches = legendaryMatches,
                     legendaryEvents = legendaryEvents,
                     individualMatchesError = individualMatchesError,
+                    individualMatchesLoading = individualMatchesLoading,
                     onPlayLegendary = { match -> playLegendary(match, legendaryEvents[match.id]) },
                     onOpenLegendaryEvent = { event -> selectedEvent = eventWithPpvCard(event) },
                 )
@@ -2746,6 +2750,7 @@ private fun NewsScreen(
     legendaryMatches: List<LegendaryMatch>,
     legendaryEvents: Map<String, LibraryEvent>,
     individualMatchesError: String,
+    individualMatchesLoading: Boolean,
     onPlayLegendary: (LegendaryMatch) -> Unit,
     onOpenLegendaryEvent: (LibraryEvent) -> Unit,
 ) {
@@ -2812,6 +2817,9 @@ private fun NewsScreen(
         }
         if (refreshMessage.isNotBlank()) StatusLine(refreshMessage)
         if (contentType == 1 && individualMatchesError.isNotBlank()) StatusLine(individualMatchesError)
+        if (contentType == 1 && individualMatchesLoading && latestFights.isEmpty() && individualByAdded.isEmpty()) {
+            LoadingRail("lutas individuais e fontes aprovadas", true)
+        }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 36.dp)) {
             if (contentType == 0) {
                 if (latest.isEmpty()) {
@@ -3984,7 +3992,7 @@ private fun SourceChooserDialog(
             androidx.tv.material3.Text("ESCOLHER FONTE", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
             androidx.tv.material3.Text(title, color = White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             androidx.tv.material3.Text(subtitle, color = Muted, fontSize = 13.sp)
-            androidx.tv.material3.Text("Todas as fontes abrem pelo player interno JOJO TV.", color = Muted, fontSize = 12.sp)
+            androidx.tv.material3.Text("Depois de escolher a fonte, você poderá selecionar o player JOJO ou o player original do provedor.", color = Muted, fontSize = 12.sp)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 10.dp)) {
                 items(sources, key = { "${it.id}-${it.url}" }) { source ->
                     FocusAction(
