@@ -93,7 +93,9 @@ object OkRuStreamResolver {
         val data = metadata ?: throw IOException("O OK.ru não entregou os metadados do vídeo.")
         val variants = parseVariants(data)
         val hls = selectHlsUrl(data)
-        if (maxHeight == AUTO && allowHls && hls != null) return@withContext OkRuResolvedStream(hls, "hls", "AUTO · HLS adaptativo")
+        // AUTO prioriza uma variante MP4 previsível (480p quando publicada).
+        // HLS fica como fallback: alguns dispositivos/links adaptativos oscilam
+        // e podem trocar de resolução durante a reprodução.
         val chosen = if (maxHeight == AUTO) selectAutoVariant(variants) else selectPreferredVariant(variants, maxHeight)
         if (chosen != null) {
             val safeUrl = normalizeMediaUrl(chosen.url)
@@ -214,7 +216,9 @@ object OkRuStreamResolver {
 
     internal fun selectAutoVariant(variants: List<OkRuVideoVariant>): OkRuVideoVariant? {
         if (variants.isEmpty()) return null
-        return variants.filter { it.height <= 480 }.maxByOrNull { it.height } ?: variants.minByOrNull { it.height }
+        val atLeast480 = variants.filter { it.height >= 480 }
+        return atLeast480.minByOrNull { it.height }
+            ?: variants.maxByOrNull { it.height }
     }
 
     internal fun selectHlsUrl(metadata: JSONObject): String? =
