@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -90,9 +91,9 @@ object PlayerCursorKeys {
 private const val OVERLAY_JS = """
 (function (hide, focusIt) {
   var w = window;
-  var S = w.__jojoOverlay;
-  var norm = function (t) { return (t || '').replace(/\\s+/g, ' ').trim(); };
-  var re = /^player\\s*(->|\\u2192|\\u203a|\\u00bb|:)/i;
+  var S = w.__jojoOverlay || (w.__jojoOverlay = { hidden: false, nodes: [] });
+  var norm = function (t) { return (t || '').replace(/\s+/g, ' ').trim(); };
+  var re = /^player\s*(->|\u2192|\u203a|\u00bb|:)/i;
   var props = ['visibility', 'opacity', 'pointer-events'];
 
   function okBox(el) {
@@ -104,8 +105,6 @@ private const val OVERLAY_JS = """
       r.height <= vh * 0.35 && r.top <= vh * 0.4 && r.left >= vw * 0.3;
   }
 
-  // Examina somente o nó recém-adicionado e seus descendentes. A versão anterior
-  // varria o DOM inteiro após cada mutação do player, competindo com a decodificação.
   function findTargets(root) {
     var out = [], candidates = [];
     function inspect(el) {
@@ -122,8 +121,7 @@ private const val OVERLAY_JS = """
       for (var i = 0; i < all.length; i++) inspect(all[i]);
       var sels = root.querySelectorAll('select');
       for (var j = 0; j < sels.length; j++) {
-        var opts = norm(sels[j].textContent);
-        if (/player\\s*\\d/i.test(opts) && okBox(sels[j])) {
+        if (/player\s*\d/i.test(norm(sels[j].textContent)) && okBox(sels[j])) {
           var host = sels[j].parentElement;
           if (host && re.test(norm(host.textContent)) && okBox(host)) candidates.push(host);
           else candidates.push(sels[j]);
@@ -138,7 +136,7 @@ private const val OVERLAY_JS = """
   }
 
   function applyHide(root) {
-    if (!S || !S.hidden) return;
+    if (!S.hidden || !root) return;
     findTargets(root).forEach(function (el) {
       if (el.__jojoHidden) return;
       el.__jojoHidden = true;
@@ -151,8 +149,7 @@ private const val OVERLAY_JS = """
   }
 
   function restore() {
-    if (!S) return [];
-    var nodes = S.nodes;
+    var nodes = S.nodes || [];
     S.nodes = [];
     nodes.forEach(function (el) {
       props.forEach(function (prop, index) {
@@ -165,56 +162,20 @@ private const val OVERLAY_JS = """
     return nodes;
   }
 
-  if (!S) {
-    S = w.__jojoOverlay = { hidden: false, nodes: [], timer: 0, pending: [] };
-    if (document.documentElement && typeof MutationObserver !== 'undefined') {
-      new MutationObserver(function (records) {
-        if (!S.hidden) return;
-        for (var i = 0; i < records.length; i++) {
-          var record = records[i];
-          if (record.type !== 'childList') continue;
-          for (var j = 0; j < record.addedNodes.length; j++) {
-            var node = record.addedNodes[j];
-            var candidate = node && node.nodeType === 1 ? node : record.target;
-            if (!candidate || candidate.nodeType !== 1 ||
-                candidate === document.body || candidate === document.documentElement) continue;
-            if ((!node || node.nodeType !== 1) && candidate.children.length > 8) continue;
-            if (S.pending.indexOf(candidate) < 0) S.pending.push(candidate);
-          }
-        }
-        if (!S.pending.length || S.timer) return;
-        S.timer = w.setTimeout(function () {
-          S.timer = 0;
-          var batch = S.pending.splice(0, 80);
-          for (var k = 0; k < batch.length; k++) {
-            applyHide(batch[k]);
-            var parent = batch[k].parentElement;
-            if (parent && parent.children.length <= 8) applyHide(parent);
-          }
-          if (S.pending.length && !S.timer) {
-            S.timer = w.setTimeout(function () {
-              S.timer = 0;
-              var rest = S.pending.splice(0, 80);
-              for (var n = 0; n < rest.length; n++) applyHide(rest[n]);
-            }, 180);
-          }
-        }, 180);
-      }).observe(document.documentElement, { childList: true, subtree: true });
-    }
-  }
-
   S.hidden = !!hide;
-  if (S.hidden) applyHide(document.body);
-  else {
+  if (S.hidden) {
+    // Busca uma vez ao abrir/alternar o player. Não acompanha mutações do DOM durante o vídeo.
+    applyHide(document.body);
+  } else {
     var back = restore();
     if (focusIt) {
       for (var n = 0; n < back.length; n++) {
         if (!back[n].isConnected) continue;
-        var focusTarget = back[n].matches('select,button,a[href],input,[tabindex]')
+        var target = back[n].matches('select,button,a[href],input,[tabindex]')
           ? back[n]
           : back[n].querySelector('select,button,a[href],input,[tabindex]');
-        if (focusTarget && focusTarget.focus) {
-          focusTarget.focus({ preventScroll: true });
+        if (target && target.focus) {
+          target.focus({ preventScroll: true });
           break;
         }
       }
@@ -376,7 +337,11 @@ private const val AUTO_START_VIDEO_JS = """
   var pendingNodes = [];
   function scheduleNodes(nodes) {
     for (var i = 0; i < nodes.length; i++) {
-      if (isElement(nodes[i])) pendingNodes.push(nodes[i]);
+      var node = nodes[i];
+      if (!isElement(node)) continue;
+      var isMedia = node.tagName === 'IFRAME' || node.tagName === 'VIDEO';
+      var hasMedia = isMedia || (node.querySelector && node.querySelector('iframe,video'));
+      if (hasMedia && pendingNodes.indexOf(node) < 0) pendingNodes.push(node);
     }
     if (queued || !pendingNodes.length) return;
     queued = true;
@@ -385,7 +350,7 @@ private const val AUTO_START_VIDEO_JS = """
       var batch = pendingNodes;
       pendingNodes = [];
       for (var i = 0; i < batch.length; i++) scanNode(batch[i]);
-    }, 80);
+    }, 180);
   }
 
   state = { scan: scan };
@@ -408,9 +373,7 @@ private const val AUTO_START_VIDEO_JS = """
       }
     }).observe(document.documentElement, {
       childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['src']
+      subtree: true
     });
   }
 
@@ -604,19 +567,25 @@ private fun transportScript(cmd: String, arg: Int = 0): String =
 private const val BILIBILI_NAV_JS = """
 (function (cmd) {
   var w = window;
-  var S = w.__jojoBilibiliNav || (w.__jojoBilibiliNav = { active: null, styles: [] });
+  var S = w.__jojoBilibiliNav || (w.__jojoBilibiliNav = { active: null, styles: [], roots: null });
 
-  function roots() {
+  function roots(refresh) {
+    if (!refresh && S.roots) return S.roots;
     var out = [document], seen = [];
-    while (out.length && seen.length < 24) {
+    while (out.length && seen.length < 40) {
       var root = out.shift();
       if (!root || seen.indexOf(root) >= 0) continue;
       seen.push(root);
-      var frames = root.querySelectorAll ? root.querySelectorAll('iframe') : [];
-      for (var i = 0; i < frames.length; i++) {
-        try { if (frames[i].contentDocument && frames[i].contentDocument.documentElement) out.push(frames[i].contentDocument); } catch (_) {}
+      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.shadowRoot) out.push(el.shadowRoot);
+        if (el.tagName === 'IFRAME') {
+          try { if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument); } catch (_) {}
+        }
       }
     }
+    S.roots = seen;
     return seen;
   }
 
@@ -735,6 +704,7 @@ private const val BILIBILI_NAV_JS = """
   }
 
   if (cmd === 'enter') {
+    roots(true);
     installFocusStyle();
     S.enabled = true;
     revealControls();
@@ -757,7 +727,7 @@ private const val BILIBILI_NAV_JS = """
     if (!active) return 'none';
     if (active.tagName === 'IFRAME') return 'native';
     if (seekTarget(active)) return 'slider';
-    try { active.click(); return 'activated:' + label(active); } catch (_) { return 'none'; }
+    try { var name = label(active); active.click(); S.active = null; S.roots = null; return 'activated:' + name; } catch (_) { return 'none'; }
   }
   if (cmd === 'exit') {
     S.enabled = false;
@@ -775,16 +745,21 @@ private const val BILIBILI_NAV_JS = """
 /** Navegação universal por foco para controles de players web em Android TV. */
 private const val WEB_PLAYER_NAV_JS = """
 (function (cmd) {
-  var w=window, S=w.__jojoUniversalNav||(w.__jojoUniversalNav={active:null,styles:[]});
-  function roots(){
+  var w=window, S=w.__jojoUniversalNav||(w.__jojoUniversalNav={active:null,styles:[],roots:null});
+  function roots(refresh){
+    if(!refresh&&S.roots)return S.roots;
     var out=[document],seen=[];
-    while(out.length&&seen.length<24){
+    while(out.length&&seen.length<40){
       var root=out.shift(); if(!root||seen.indexOf(root)>=0)continue; seen.push(root);
-      var frames=root.querySelectorAll?root.querySelectorAll('iframe'):[];
-      for(var i=0;i<frames.length;i++){
-        try{if(frames[i].contentDocument&&frames[i].contentDocument.documentElement)out.push(frames[i].contentDocument);}catch(_){}
+      var nodes=root.querySelectorAll?root.querySelectorAll('*'):[];
+      for(var i=0;i<nodes.length;i++){
+        var el=nodes[i];
+        if(el.shadowRoot)out.push(el.shadowRoot);
+        if(el.tagName==='IFRAME'){try{if(el.contentDocument&&el.contentDocument.documentElement)out.push(el.contentDocument);}catch(_){}}
       }
-    } return seen;
+    }
+    S.roots=seen;
+    return seen;
   }
   function cls(el){var v=el&&el.className;return typeof v==='string'?v:(v&&v.baseVal)||'';}
   function label(el){
@@ -803,8 +778,9 @@ private const val WEB_PLAYER_NAV_JS = """
     return r.width>=8&&r.height>=6&&r.right>0&&r.bottom>0&&r.left<(v.innerWidth||99999)&&r.top<(v.innerHeight||99999);
   }
   function slider(el){return (el.tagName==='INPUT'&&String(el.type).toLowerCase()==='range')||(el.getAttribute&&el.getAttribute('role')==='slider')||/(progress|seek|timebar|scrubber)/i.test(cls(el)+' '+label(el));}
-  function controls(){
-    var sel='button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title],[class*="play"],[class*="pause"],[class*="control"],[class*="quality"],[class*="resolution"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="progress"],[class*="seek"],[class*="scrubber"],[class*="speed"],[class*="close"]';
+  function controls(forceRoots){
+    if(forceRoots)roots(true);
+    var sel='button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title],[class*="play"],[class*="pause"],[class*="control"],[class*="quality"],[class*="resolution"],[class*="volume"],[class*="fullscreen"],[class*="setting"],[class*="subtitle"],[class*="progress"],[class*="seek"],[class*="scrubber"],[class*="speed"],[class*="close"],[class*="menu"],[class*="item"],[class*="btn"],[class*="option"],div,span';
     var out=[],seen=[];
     roots().forEach(function(root){
       if(!root.querySelectorAll)return;
@@ -814,7 +790,9 @@ private const val WEB_PLAYER_NAV_JS = """
         if(seen.indexOf(e)>=0||!visible(e)||/^(BODY|HTML|VIDEO|IFRAME|SCRIPT|STYLE|OPTION)$/.test(e.tagName)||t.length>64)continue;
         var semantic=e.matches('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="slider"],[tabindex],[aria-label],[title]');
         var custom=/(play|pause|control|quality|resolution|volume|fullscreen|setting|subtitle|audio|progress|seek|scrubber|speed|menu|close|exit)/i.test(c);
-        if(!semantic&&!custom)continue;
+        var pointerLike = (e.tagName === 'DIV' || e.tagName === 'SPAN') && t.length > 0 &&
+          (e.ownerDocument.defaultView || w).getComputedStyle(e).cursor === 'pointer';
+        if(!semantic&&!custom&&!pointerLike)continue;
         var r=e.getBoundingClientRect();if(r.width>(w.innerWidth||99999)*.92||r.height>(w.innerHeight||99999)*.45)continue;
         seen.push(e);out.push(e);
       }
@@ -844,17 +822,19 @@ private const val WEB_PLAYER_NAV_JS = """
   }
   function focus(e){if(!e)return 'none';try{if(e.tabIndex<0)e.setAttribute('tabindex','-1');e.focus({preventScroll:true});}catch(_){try{e.focus();}catch(__){}}S.active=e;return 'focus:'+label(e);}
   function move(dir){
-    var list=controls();if(!list.length)return 'none';var ix=activeIndex(list);
+    var list=controls();
+    if(!list.length || (S.active && !S.active.isConnected)) list=controls(true);
+    if(!list.length)return 'none';var ix=activeIndex(list);
     if(ix<0){var p=list.findIndex(function(e){return /(play|reproduzir|assistir|iniciar)/i.test(label(e));});return focus(list[p>=0?p:0]);}
     var a=list[ix].getBoundingClientRect(),ax=a.left+a.width/2,ay=a.top+a.height/2,dx=dir==='left'?-1:dir==='right'?1:0,dy=dir==='up'?-1:dir==='down'?1:0,best=-1,score=Infinity;
     for(var i=0;i<list.length;i++){if(i===ix)continue;var r=list[i].getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,primary=dx?(x-ax)*dx:(y-ay)*dy;if(primary<=2)continue;var cross=dx?Math.abs(y-ay):Math.abs(x-ax),s=primary+cross*1.65;if(s<score){score=s;best=i;}}
     if(best<0)best=(ix+((dir==='left'||dir==='up')?-1:1)+list.length)%list.length;return focus(list[best]);
   }
-  if(cmd==='enter'){styleFocus();S.enabled=true;reveal();var l=controls();if(!l.length)return 'none';var p=l.findIndex(function(e){return /(play|reproduzir|assistir|iniciar)/i.test(label(e));});return focus(l[p>=0?p:0]);}
+  if(cmd==='enter'){roots(true);styleFocus();S.enabled=true;reveal();var l=controls();if(!l.length)return 'none';var p=l.findIndex(function(e){return /(play|reproduzir|assistir|iniciar)/i.test(label(e));});return focus(l[p>=0?p:0]);}
   if(cmd==='up'||cmd==='down'||cmd==='left'||cmd==='right')return move(cmd);
   if(cmd==='kind'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;return !e?'none':slider(e)?'slider':'control';}
-  if(cmd==='activate'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;if(!e)return 'none';if(slider(e))return 'slider';try{e.click();return 'activated:'+label(e);}catch(_){return 'none';}}
-  if(cmd==='exit'){S.enabled=false;try{if(S.active&&S.active.blur)S.active.blur();}catch(_){}S.active=null;S.styles.forEach(function(st){try{if(st.parentNode)st.parentNode.removeChild(st);}catch(_){}});S.styles=[];return 'exit';}
+  if(cmd==='activate'){var l=controls(),i=activeIndex(l),e=i>=0?l[i]:null;if(!e)return 'none';if(slider(e))return 'slider';try{var name=label(e);e.click();S.active=null;S.roots=null;return 'activated:'+name;}catch(_){return 'none';}}
+  if(cmd==='exit'){S.enabled=false;try{if(S.active&&S.active.blur)S.active.blur();}catch(_){}S.active=null;S.styles.forEach(function(st){try{if(st.parentNode)st.parentNode.removeChild(st);}catch(_){}});S.styles=[];S.roots=null;return 'exit';}
   return 'none';
 })(__CMD__);
 """;
@@ -867,7 +847,9 @@ private fun webPlayerNavScript(command: String): String =
 private const val OKRU_QUALITY_NAV_JS = """
 (function (command) {
   var w = window;
-  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = { active: null, inOther: false });
+  var S = w.__jojoOkRuQualityNav || (w.__jojoOkRuQualityNav = {
+    active: null, inOther: false, roots: null, optionCache: null, optionCacheMode: null
+  });
   if (typeof S.inOther !== 'boolean') S.inOther = false;
   // Presets in the first screen + real resolution labels in the "Other" submenu.
   // Numeric heights are intentionally open-ended; not every video offers every height.
@@ -875,21 +857,23 @@ private const val OKRU_QUALITY_NAV_JS = """
   var backPattern = /^(?:back|voltar|назад)\b/i;
   var renditionPattern = /(?:\b\d{3,4}\s*[pi]\b|\b\d{3,4}\s*[x×]\s*\d{3,4}\b|\b[248]\s*k\b|\buhd\b|\b(?:ultra|quad|full|hd|sd|low|lowest|mobile)\b)/i;
 
-  function roots() {
+  function roots(refresh) {
+    if (!refresh && S.roots) return S.roots;
     var out = [document], seen = [];
-    while (out.length && seen.length < 24) {
+    while (out.length && seen.length < 40) {
       var root = out.shift();
       if (!root || seen.indexOf(root) >= 0) continue;
       seen.push(root);
-      // Procura somente documentos same-origin dentro de iframes. A navegação por
-      // controle não precisa enumerar todos os elementos da página a cada tecla.
-      var frames = root.querySelectorAll ? root.querySelectorAll('iframe') : [];
-      for (var i = 0; i < frames.length; i++) {
-        try {
-          if (frames[i].contentDocument && frames[i].contentDocument.documentElement) out.push(frames[i].contentDocument);
-        } catch (_) {}
+      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.shadowRoot) out.push(el.shadowRoot);
+        if (el.tagName === 'IFRAME') {
+          try { if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument); } catch (_) {}
+        }
       }
     }
+    S.roots = seen;
     return seen;
   }
 
@@ -935,21 +919,25 @@ private const val OKRU_QUALITY_NAV_JS = """
     catch (_) { return false; }
   }
 
-  function options(submenuMode) {
+  function options(submenuMode, forceRefresh) {
     var inSubmenu = typeof submenuMode === 'boolean' ? submenuMode : S.inOther;
+    if (!forceRefresh && S.optionCache && S.optionCacheMode === inSubmenu &&
+        S.optionCache.length && S.optionCache.every(function (el) { return el.isConnected && visible(el); })) {
+      return S.optionCache;
+    }
     var out = [];
     roots().forEach(function (root) {
       if (!root.querySelectorAll) return;
       var nodes = root.querySelectorAll(
         'button,a[href],[role="menuitem"],[role="option"],[role="radio"],[tabindex],li,' +
-        '[class*="quality"],[class*="resolution"],[class*="option"],[class*="item"]'
+        '[class*="quality"],[class*="resolution"],[class*="option"],[class*="item"],div,span'
       );
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i], text = label(el);
         var isPreset = presetPattern.test(text);
         var isBack = backPattern.test(text);
         var isRendition = renditionPattern.test(text);
-        var recognized = isPreset || isRendition || (S.inOther && isBack);
+        var recognized = isPreset || isRendition || (inSubmenu && isBack);
         // Once "Other" is opened, ignore the parent presets and navigate the rendition list.
         if (inSubmenu ? (isPreset || (!isRendition && !isBack)) : (!isPreset || isBack)) continue;
         if (!recognized || !visible(el) || !interactive(el) || text.length > 54) continue;
@@ -977,6 +965,8 @@ private const val OKRU_QUALITY_NAV_JS = """
       var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
       return Math.abs(ar.top - br.top) > 3 ? ar.top - br.top : ar.left - br.left;
     });
+    S.optionCache = out.length ? out : null;
+    S.optionCacheMode = inSubmenu;
     return out;
   }
 
@@ -1016,7 +1006,7 @@ private const val OKRU_QUALITY_NAV_JS = """
     // Other may animate/load asynchronously. Do not leave submenu mode just because
     // its resolutions have not appeared yet; reset only when the preset menu is visible again.
     if (!list.length && S.inOther) {
-      var presets = options(false);
+      var presets = options(false, true);
       if (presets.length >= 2) {
         S.inOther = false;
         S.active = null;
@@ -1053,18 +1043,21 @@ private const val OKRU_QUALITY_NAV_JS = """
       if (target.tabIndex < 0) target.setAttribute('tabindex', '-1');
       target.focus({ preventScroll: true });
       reveal(target);
+      var chosenLabel = label(target);
       target.click();
       S.active = null;
-      if (/^(?:other|more|advanced|друг\w*|дополнительно)\b/i.test(label(target))) {
+      S.roots = null;
+      S.optionCache = null;
+      if (/^(?:other|more|advanced|друг\w*|дополнительно)\b/i.test(chosenLabel)) {
         S.inOther = true;
-        return 'more:' + label(target).slice(0, 42);
+        return 'more:' + chosenLabel.slice(0, 42);
       }
-      if (backPattern.test(label(target))) {
+      if (backPattern.test(chosenLabel)) {
         S.inOther = false;
-        return 'back:' + label(target).slice(0, 42);
+        return 'back:' + chosenLabel.slice(0, 42);
       }
       S.inOther = false;
-      return 'activated:' + label(target).slice(0, 42);
+      return 'activated:' + chosenLabel.slice(0, 42);
     } catch (_) { return 'none'; }
   }
   return 'none';
@@ -1405,6 +1398,8 @@ fun PlayerScreen(
     var showExitConfirm by remember(grant.sessionToken, grant.url) { mutableStateOf(false) }
     BackHandler(onBack = { if (webFullscreen) exitWebFullscreen() else showExitConfirm = true })
     BackHandler(enabled = showExitConfirm) { showExitConfirm = false }
+    var continueActionFocused by remember(grant.sessionToken) { mutableStateOf(false) }
+    var exitActionFocused by remember(grant.sessionToken) { mutableStateOf(false) }
     if (showExitConfirm) {
         Dialog(
             onDismissRequest = { showExitConfirm = false },
@@ -1433,19 +1428,31 @@ fun PlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     androidx.tv.material3.Button(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f)
+                            .onFocusChanged { continueActionFocused = it.isFocused }
+                            .border(
+                                width = if (continueActionFocused) 4.dp else 1.dp,
+                                color = if (continueActionFocused) Color(0xFFFFD400) else Color(0xFF5A526B),
+                                shape = RoundedCornerShape(12.dp),
+                            ),
                         onClick = { showExitConfirm = false },
                     ) {
                         androidx.tv.material3.Text("CONTINUAR ASSISTINDO")
                     }
                     androidx.tv.material3.Button(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f)
+                            .onFocusChanged { exitActionFocused = it.isFocused }
+                            .border(
+                                width = if (exitActionFocused) 4.dp else 1.dp,
+                                color = if (exitActionFocused) Color(0xFFFFD400) else Color(0xFF5A526B),
+                                shape = RoundedCornerShape(12.dp),
+                            ),
                         onClick = {
                             showExitConfirm = false
                             onExit()
                         },
                     ) {
-                        androidx.tv.material3.Text("SAIR DO PLAYER")
+                        androidx.tv.material3.Text("SAIR E VOLTAR À TV")
                     }
                 }
             }
@@ -1945,7 +1952,7 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(grant.url) {
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(12_000, 30_000, 2_500, 5_000)
+                        .setBufferDurationsMs(20_000, 60_000, 4_000, 10_000)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .build()
                     ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
@@ -1967,11 +1974,11 @@ fun PlayerScreen(
                         if (grant.type == "hls" || grant.type == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
-                                    .setTargetOffsetMs(15_000L)
-                                    .setMinOffsetMs(7_000L)
-                                    .setMaxOffsetMs(25_000L)
+                                    .setTargetOffsetMs(30_000L)
+                                    .setMinOffsetMs(20_000L)
+                                    .setMaxOffsetMs(45_000L)
                                     .setMinPlaybackSpeed(0.97f)
-                                    .setMaxPlaybackSpeed(1.03f)
+                                    .setMaxPlaybackSpeed(1.02f)
                                     .build()
                             )
                         }
@@ -2037,12 +2044,15 @@ fun PlayerScreen(
                     player.playWhenReady = true
                     player.play()
                 }
-                LaunchedEffect(player, grant.url) {
+                LaunchedEffect(player, grant.url, jojoControlsEnabled) {
+                    // A barra personalizada só precisa de polling quando está ativa.
+                    // No modo padrão o PlayerView desenha seus próprios controles.
+                    if (!jojoControlsEnabled) return@LaunchedEffect
                     while (true) {
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
-                        delay(1000L)
+                        delay(1500L)
                     }
                 }
                 LaunchedEffect(player, grant.eventId) {
@@ -2154,6 +2164,7 @@ fun PlayerScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 isFocusable = true
