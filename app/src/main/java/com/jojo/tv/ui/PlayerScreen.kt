@@ -176,7 +176,10 @@ private const val OVERLAY_JS = """
           for (var j = 0; j < record.addedNodes.length; j++) {
             var node = record.addedNodes[j];
             var candidate = node && node.nodeType === 1 ? node : record.target;
-            if (candidate && candidate.nodeType === 1 && S.pending.indexOf(candidate) < 0) S.pending.push(candidate);
+            if (!candidate || candidate.nodeType !== 1 ||
+                candidate === document.body || candidate === document.documentElement) continue;
+            if ((!node || node.nodeType !== 1) && candidate.children.length > 8) continue;
+            if (S.pending.indexOf(candidate) < 0) S.pending.push(candidate);
           }
         }
         if (!S.pending.length || S.timer) return;
@@ -605,17 +608,13 @@ private const val BILIBILI_NAV_JS = """
 
   function roots() {
     var out = [document], seen = [];
-    while (out.length && seen.length < 40) {
+    while (out.length && seen.length < 24) {
       var root = out.shift();
       if (!root || seen.indexOf(root) >= 0) continue;
       seen.push(root);
-      var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        if (el.shadowRoot) out.push(el.shadowRoot);
-        if (el.tagName === 'IFRAME') {
-          try { if (el.contentDocument && el.contentDocument.documentElement) out.push(el.contentDocument); } catch (_) {}
-        }
+      var frames = root.querySelectorAll ? root.querySelectorAll('iframe') : [];
+      for (var i = 0; i < frames.length; i++) {
+        try { if (frames[i].contentDocument && frames[i].contentDocument.documentElement) out.push(frames[i].contentDocument); } catch (_) {}
       }
     }
     return seen;
