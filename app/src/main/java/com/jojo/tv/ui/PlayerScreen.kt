@@ -2163,11 +2163,11 @@ fun PlayerScreen(
                     val memoryClassMb = activityManager?.memoryClass ?: 128
                     val targetBufferBytes = when {
                         memoryClassMb <= 128 -> 24 * 1024 * 1024
-                        memoryClassMb <= 256 -> 40 * 1024 * 1024
-                        else -> 64 * 1024 * 1024
+                        memoryClassMb <= 256 -> 32 * 1024 * 1024
+                        else -> 48 * 1024 * 1024
                     }
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(15_000, 45_000, 3_000, 8_000)
+                        .setBufferDurationsMs(25_000, 60_000, 5_000, 12_000)
                         .setTargetBufferBytes(targetBufferBytes)
                         .setPrioritizeTimeOverSizeThresholds(false)
                         .build()
