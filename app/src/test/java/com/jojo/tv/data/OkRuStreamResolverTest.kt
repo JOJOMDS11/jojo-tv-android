@@ -6,6 +6,20 @@ import org.junit.Test
 
 class OkRuStreamResolverTest {
     @Test
+    fun prefersValidHlsManifestWhenAvailable() {
+        val metadata = org.json.JSONObject()
+            .put("hlsManifestUrl", "https://cdn.example/master.m3u8")
+            .put("ondemandHls", "https://cdn.example/fallback.m3u8")
+        assertEquals("https://cdn.example/master.m3u8", OkRuStreamResolver.hlsManifestUrl(metadata))
+    }
+
+    @Test
+    fun rejectsNonHttpsHlsManifest() {
+        val metadata = org.json.JSONObject().put("hlsManifestUrl", "http://cdn.example/master.m3u8")
+        assertEquals(null, OkRuStreamResolver.hlsManifestUrl(metadata))
+    }
+
+    @Test
     fun mapsOkRuQualityNamesToPixelHeights() {
         assertEquals(720, OkRuStreamResolver.qualityHeight("hd"))
         assertEquals(480, OkRuStreamResolver.qualityHeight("sd"))
