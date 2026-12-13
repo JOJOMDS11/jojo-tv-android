@@ -1618,6 +1618,12 @@ fun PlayerScreen(
             if (effectivePlaybackType != "iframe") {
                 val exo = nativePlayerHolder[0] ?: return@cursorHandler false
                 val code = event.keyCode
+                if (showQualityDialog && code in setOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+                )) return@cursorHandler false
                 // OK e setas são tratados aqui mesmo quando o modo visual JOJO está desligado.
                 val mine = code in setOf(
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
