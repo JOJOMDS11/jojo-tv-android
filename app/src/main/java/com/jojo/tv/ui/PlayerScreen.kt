@@ -456,7 +456,7 @@ private const val TRANSPORT_JS = """
 
   // Depois que o vídeo principal é identificado, não volta a percorrer todo o DOM
   // em cada comando de play/estado/seek. No OK.ru, tenta primeiro a lista curta de <video>.
-  if (cmd !== 'diag' && /(^|\.)ok\.ru$/i.test(location.hostname)) {
+  if (cmd !== 'diag' && /(^|\.)(?:ok\.ru|bilibili\.tv)$/i.test(location.hostname)) {
     var cachedVideo = window.__jojoTransportVideo;
     if (visibleVideo(cachedVideo)) return runOnVideo(cachedVideo);
     var directVideos = document.querySelectorAll('video');
@@ -1244,9 +1244,10 @@ fun PlayerScreen(
         }
     }
     // Player JOJO desligado por padrão; azul ou botão na tela ativa os controles extras.
-    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoPlayerEnabled) }
+    var jojoControlsEnabled by remember(grant.sessionToken) { mutableStateOf(jojoPlayerEnabled || isBilibili) }
+    // Bilibili já abre com a camada JOJO visível; o player do provedor continua sendo o fallback.
     // Só controla a aparência. NÃO é chave de nenhum remember do player: alternar não recria ExoPlayer nem WebView.
-    var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(false) }
+    var overlaysVisible by remember(grant.sessionToken) { mutableStateOf(isBilibili) }
     val playerModeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(grant.sessionToken) {
         if (!jojoControlsEnabled) {
