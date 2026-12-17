@@ -1195,6 +1195,21 @@ fun PlayerScreen(
             .build()
     }
     val activity = context as? Activity
+    val activityManager = remember(appContext) {
+        appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    }
+    val memoryClassMb = activityManager?.memoryClass ?: 128
+    val displayMetrics = remember(context) { context.resources.displayMetrics }
+    val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
+    val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
+    val initialAdaptiveMaxHeight = remember(grant.url, memoryClassMb, maxDisplayHeight) {
+        when {
+            memoryClassMb <= 128 -> minOf(maxDisplayHeight, 480)
+            memoryClassMb <= 256 -> minOf(maxDisplayHeight, 720)
+            else -> minOf(maxDisplayHeight, 1080)
+        }
+    }
+    var adaptiveVideoMaxHeight by remember(grant.url) { mutableStateOf(initialAdaptiveMaxHeight) }
     val wasWindowFullscreen = remember(activity) {
         activity?.window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0
     }
@@ -2159,24 +2174,32 @@ fun PlayerScreen(
         when (effectivePlaybackType) {
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(effectivePlaybackUrl, effectivePlaybackType, mediaHttpClient, okRuNativePlayback) {
-                    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                    val memoryClassMb = activityManager?.memoryClass ?: 128
                     val targetBufferBytes = when {
                         memoryClassMb <= 128 -> 24 * 1024 * 1024
                         memoryClassMb <= 256 -> 32 * 1024 * 1024
                         else -> 48 * 1024 * 1024
                     }
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(25_000, 60_000, 5_000, 12_000)
+                        // Buffer suficiente para oscilações de rede sem segurar um minuto
+                        // de mídia na TV Box antes de permitir a recuperação.
+                        .setBufferDurationsMs(20_000, 45_000, 3_000, 8_000)
                         .setTargetBufferBytes(targetBufferBytes)
                         .setPrioritizeTimeOverSizeThresholds(false)
                         .build()
-                    val displayMetrics = context.resources.displayMetrics
-                    val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
-                    val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
                     val okRuMaxHeight = if (okRuQualityCap == OkRuStreamResolver.AUTO) 720 else okRuQualityCap
-                    val maxVideoHeight = if (okRuNativePlayback) okRuMaxHeight else maxDisplayHeight
-                    val maxVideoWidth = if (okRuNativePlayback) (okRuMaxHeight * 16 / 9) else maxDisplayWidth
+                    val isAdaptiveMedia = effectivePlaybackType == "hls" || effectivePlaybackType == "dash"
+                    val maxVideoHeight = when {
+                        okRuNativePlayback -> okRuMaxHeight
+                        isAdaptiveMedia -> adaptiveVideoMaxHeight
+                        else -> maxDisplayHeight
+                    }
+                    val maxVideoWidth = if (okRuNativePlayback) {
+                        okRuMaxHeight * 16 / 9
+                    } else if (isAdaptiveMedia) {
+                        minOf(maxDisplayWidth, maxVideoHeight * 16 / 9)
+                    } else {
+                        maxDisplayWidth
+                    }
                     val trackSelector = DefaultTrackSelector(context).apply {
                         setParameters(
                             buildUponParameters()
@@ -2222,10 +2245,12 @@ fun PlayerScreen(
                         if (effectivePlaybackType == "hls" || effectivePlaybackType == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
-                                    .setTargetOffsetMs(30_000L)
-                                    .setMinOffsetMs(20_000L)
-                                    .setMaxOffsetMs(45_000L)
-                                    .setMinPlaybackSpeed(0.97f)
+                                    // Mantém a transmissão perto do ao-vivo. O perfil antigo
+                                    // deixava o PPV deliberadamente 20–45s atrás da origem.
+                                    .setTargetOffsetMs(12_000L)
+                                    .setMinOffsetMs(6_000L)
+                                    .setMaxOffsetMs(20_000L)
+                                    .setMinPlaybackSpeed(0.98f)
                                     .setMaxPlaybackSpeed(1.02f)
                                     .build()
                             )
@@ -2324,12 +2349,44 @@ fun PlayerScreen(
                             } else "—"
                         }
 
+                        private var droppedFrameWindowCount = 0
+                        private var droppedFrameWindowStartedAt = SystemClock.elapsedRealtime()
+
                         override fun onDroppedVideoFrames(
                             eventTime: AnalyticsListener.EventTime,
                             droppedFrames: Int,
                             elapsedMs: Long,
                         ) {
-                            nativeDroppedFrames += droppedFrames.coerceAtLeast(0)
+                            val dropped = droppedFrames.coerceAtLeast(0)
+                            nativeDroppedFrames += dropped
+
+                            // Só ajusta fluxos adaptativos. Um MP4 fixo não possui outra
+                            // resolução para selecionar; HLS/DASH pode cair para 720p/480p
+                            // quando o decoder da TV começa a descartar quadros.
+                            if ((effectivePlaybackType == "hls" || effectivePlaybackType == "dash") &&
+                                !okRuNativePlayback && player.isPlaying
+                            ) {
+                                droppedFrameWindowCount += dropped
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - droppedFrameWindowStartedAt >= 8_000L) {
+                                    val sustainedDrops = droppedFrameWindowCount >= 20
+                                    droppedFrameWindowCount = 0
+                                    droppedFrameWindowStartedAt = now
+                                    if (sustainedDrops && adaptiveVideoMaxHeight > 480) {
+                                        val nextHeight = if (adaptiveVideoMaxHeight > 720) 720 else 480
+                                        adaptiveVideoMaxHeight = nextHeight
+                                        player.trackSelectionParameters = player.trackSelectionParameters
+                                            .buildUpon()
+                                            .setMaxVideoSize(
+                                                minOf(maxDisplayWidth, nextHeight * 16 / 9),
+                                                nextHeight,
+                                            )
+                                            .build()
+                                        nativeLabel = "AJUSTANDO FLUIDEZ · ${nextHeight}P"
+                                        nativeKick += 1
+                                    }
+                                }
+                            }
                         }
 
                         override fun onBandwidthEstimate(
