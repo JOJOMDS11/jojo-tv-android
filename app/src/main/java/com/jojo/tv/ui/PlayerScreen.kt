@@ -2178,16 +2178,19 @@ fun PlayerScreen(
             "mp4", "file", "hls", "dash" -> {
                 val player = remember(effectivePlaybackUrl, effectivePlaybackType, mediaHttpClient, okRuNativePlayback) {
                     val targetBufferBytes = when {
+                        isProtectedPpvPlayback && memoryClassMb <= 128 -> 24 * 1024 * 1024
+                        isProtectedPpvPlayback && memoryClassMb <= 256 -> 40 * 1024 * 1024
+                        isProtectedPpvPlayback -> 64 * 1024 * 1024
                         memoryClassMb <= 128 -> 24 * 1024 * 1024
                         memoryClassMb <= 256 -> 32 * 1024 * 1024
                         else -> 48 * 1024 * 1024
                     }
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        // Buffer suficiente para oscilações de rede sem segurar um minuto
-                        // de mídia na TV Box antes de permitir a recuperação.
+                        // PPV recebe uma reserva um pouco maior contra oscilações de rede,
+                        // mas continua limitado pela classe de memória da TV Box.
                         .setBufferDurationsMs(
-                            if (isProtectedPpvPlayback) 20_000 else 25_000,
-                            if (isProtectedPpvPlayback) 45_000 else 60_000,
+                            if (isProtectedPpvPlayback) 25_000 else 25_000,
+                            60_000,
                             if (isProtectedPpvPlayback) 3_000 else 5_000,
                             if (isProtectedPpvPlayback) 8_000 else 12_000,
                         )
