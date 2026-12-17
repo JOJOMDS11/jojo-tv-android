@@ -1199,11 +1199,14 @@ fun PlayerScreen(
         appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     }
     val memoryClassMb = activityManager?.memoryClass ?: 128
+    val isProtectedPpvPlayback = remember(grant.sessionToken) {
+        grant.sessionToken.matches(Regex("^[A-Za-z0-9_-]{43}$"))
+    }
     val displayMetrics = remember(context) { context.resources.displayMetrics }
     val maxDisplayWidth = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(854, 3840)
     val maxDisplayHeight = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 2160)
-    val initialAdaptiveMaxHeight = remember(grant.url, memoryClassMb, maxDisplayHeight) {
-        when {
+    val initialAdaptiveMaxHeight = remember(grant.url, memoryClassMb, maxDisplayHeight, isProtectedPpvPlayback) {
+        if (!isProtectedPpvPlayback) maxDisplayHeight else when {
             memoryClassMb <= 128 -> minOf(maxDisplayHeight, 480)
             memoryClassMb <= 256 -> minOf(maxDisplayHeight, 720)
             else -> minOf(maxDisplayHeight, 1080)
@@ -2182,7 +2185,12 @@ fun PlayerScreen(
                     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
                         // Buffer suficiente para oscilações de rede sem segurar um minuto
                         // de mídia na TV Box antes de permitir a recuperação.
-                        .setBufferDurationsMs(20_000, 45_000, 3_000, 8_000)
+                        .setBufferDurationsMs(
+                            if (isProtectedPpvPlayback) 20_000 else 25_000,
+                            if (isProtectedPpvPlayback) 45_000 else 60_000,
+                            if (isProtectedPpvPlayback) 3_000 else 5_000,
+                            if (isProtectedPpvPlayback) 8_000 else 12_000,
+                        )
                         .setTargetBufferBytes(targetBufferBytes)
                         .setPrioritizeTimeOverSizeThresholds(false)
                         .build()
@@ -2190,7 +2198,7 @@ fun PlayerScreen(
                     val isAdaptiveMedia = effectivePlaybackType == "hls" || effectivePlaybackType == "dash"
                     val maxVideoHeight = when {
                         okRuNativePlayback -> okRuMaxHeight
-                        isAdaptiveMedia -> adaptiveVideoMaxHeight
+                        isAdaptiveMedia && isProtectedPpvPlayback -> adaptiveVideoMaxHeight
                         else -> maxDisplayHeight
                     }
                     val maxVideoWidth = if (okRuNativePlayback) {
@@ -2247,10 +2255,10 @@ fun PlayerScreen(
                                 MediaItem.LiveConfiguration.Builder()
                                     // Mantém a transmissão perto do ao-vivo. O perfil antigo
                                     // deixava o PPV deliberadamente 20–45s atrás da origem.
-                                    .setTargetOffsetMs(12_000L)
-                                    .setMinOffsetMs(6_000L)
-                                    .setMaxOffsetMs(20_000L)
-                                    .setMinPlaybackSpeed(0.98f)
+                                    .setTargetOffsetMs(if (isProtectedPpvPlayback) 12_000L else 30_000L)
+                                    .setMinOffsetMs(if (isProtectedPpvPlayback) 6_000L else 20_000L)
+                                    .setMaxOffsetMs(if (isProtectedPpvPlayback) 20_000L else 45_000L)
+                                    .setMinPlaybackSpeed(if (isProtectedPpvPlayback) 0.98f else 0.97f)
                                     .setMaxPlaybackSpeed(1.02f)
                                     .build()
                             )
@@ -2363,7 +2371,8 @@ fun PlayerScreen(
                             // Só ajusta fluxos adaptativos. Um MP4 fixo não possui outra
                             // resolução para selecionar; HLS/DASH pode cair para 720p/480p
                             // quando o decoder da TV começa a descartar quadros.
-                            if ((effectivePlaybackType == "hls" || effectivePlaybackType == "dash") &&
+                            if (isProtectedPpvPlayback &&
+                                (effectivePlaybackType == "hls" || effectivePlaybackType == "dash") &&
                                 !okRuNativePlayback && player.isPlaying
                             ) {
                                 droppedFrameWindowCount += dropped
