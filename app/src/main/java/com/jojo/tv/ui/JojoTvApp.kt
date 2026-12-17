@@ -729,35 +729,13 @@ fun JojoTvApp() {
     // A large part of the PPV feed has poster_url empty. Reuse the matching
     // public-library event thumbnail so those offers still have real artwork.
     val ppvCardCandidates = remember(
-        ownedProducts.toList(),
-        ppvProducts.toList(),
+        ownedProducts.size,
+        ppvProducts.size,
+        ownedProducts.sumOf { it.fightCard.size },
+        ppvProducts.sumOf { it.fightCard.size },
         catalogRevision,
     ) {
         (ownedProducts.toList() + ppvProducts.toList()).groupBy { it.company.lowercase(Locale.ROOT) }
-    }
-
-    // Indexa lutas por ID do evento uma única vez. Sem este índice, cada card de show
-    // varria novamente todas as lutas e notas do catálogo durante a montagem da Home.
-    val individualMatchesByEventId = remember(individualMatches) {
-        individualMatches.groupBy { match ->
-            val rawId = match.eventId.trim()
-            rawId.substringAfter('|', rawId).lowercase(Locale.ROOT)
-        }.filterKeys(String::isNotBlank)
-    }
-    val legendaryMatchesByEventId = remember(legendaryMatches, legendaryEvents) {
-        val grouped = linkedMapOf<String, MutableList<LegendaryMatch>>()
-        legendaryMatches.forEach { match ->
-            val rawId = match.eventId.trim()
-            val rawKey = rawId.substringAfter('|', rawId).lowercase(Locale.ROOT)
-            if (rawKey.isNotBlank()) grouped.getOrPut(rawKey) { mutableListOf() }.add(match)
-            val resolvedKey = legendaryEvents[match.id]?.id?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            if (resolvedKey.isNotBlank() && resolvedKey != rawKey) {
-                grouped.getOrPut(resolvedKey) { mutableListOf() }.add(match)
-            }
-        }
-        grouped.mapValues { (_, matches) ->
-            matches.distinctBy { it.id.ifBlank { it.eventId + "|" + it.label + "|" + it.date } }
-        }
     }
 
     fun basePpvCard(event: LibraryEvent): LibraryEvent {
@@ -787,14 +765,14 @@ fun JojoTvApp() {
     // Lutas individuais vinculadas ao evento (eventId) também aparecem dentro dos detalhes dele.
     fun eventWithPpvCard(event: LibraryEvent): LibraryEvent {
         val base = basePpvCard(event)
-        val linkedIds = individualMatchesByEventId[event.id.lowercase(Locale.ROOT)].orEmpty().filter { match ->
+        val linkedIds = individualMatches.filter { match ->
             val rawEventId = match.eventId.trim()
             val shortEventId = rawEventId.substringAfter('|', rawEventId)
             rawEventId.equals(event.id, true) ||
                 shortEventId.equals(event.id, true) ||
                 "${event.company.lowercase(Locale.ROOT)}|${event.id}".equals(rawEventId, true)
         }
-        val linkedRated = legendaryMatchesByEventId[event.id.lowercase(Locale.ROOT)].orEmpty().filter { match ->
+        val linkedRated = legendaryMatches.filter { match ->
             if (!match.hasIndividualVideoPlayback()) return@filter false
             val resolved = legendaryEvents[match.id]
             val rawEventId = match.eventId.trim()
@@ -874,27 +852,6 @@ fun JojoTvApp() {
         )
     }
 
-    // Índices de eventos evitam reconstruir a lista inteira e procurar cada PPV nela
-    // toda vez que a tela recompõe.
-    val productCoverEvents = remember(
-        libraryEvents.size,
-        catalogRevision,
-        companyEvents,
-        fullCatalog,
-        scheduleLookupEvents,
-    ) {
-        libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
-    }
-    val productCoverEventsById = remember(productCoverEvents) {
-        productCoverEvents.groupBy { it.id.lowercase(Locale.ROOT) }
-    }
-    val productCoverEventsByCompany = remember(productCoverEvents) {
-        productCoverEvents.groupBy { it.company.lowercase(Locale.ROOT) }
-    }
-    val scheduleCoverEventsByCompany = remember(liveScheduleEvents.size, catalogRevision) {
-        liveScheduleEvents.groupBy { it.company.lowercase(Locale.ROOT) }
-    }
-
     fun productWithCover(product: PpvProduct): PpvProduct {
         val productTitle = normalizeArtworkTitle(product.title)
         val productDate = product.eventDate.take(10)
@@ -908,9 +865,10 @@ fun JojoTvApp() {
             productTitle.contains("worldsend")) AEW_WORLDS_END_ARTWORK else ""
         if (worldsEndCover.isNotBlank()) return product.copy(posterUrl = worldsEndCover)
         if (product.posterUrl.isNotBlank()) return product
-        val companyKnownEvents = productCoverEventsByCompany[product.company.lowercase(Locale.ROOT)].orEmpty()
-        val matchingEvent = productCoverEventsById[product.eventId.lowercase(Locale.ROOT)]?.firstOrNull()
-            ?: companyKnownEvents.firstOrNull {
+        val knownEvents = libraryEvents.toList() + companyEvents + fullCatalog + scheduleLookupEvents
+        val matchingEvent = knownEvents.firstOrNull { it.id.equals(product.eventId, ignoreCase = true) }
+            ?: knownEvents.firstOrNull {
+                if (!it.company.equals(product.company, ignoreCase = true)) return@firstOrNull false
                 val eventTitle = normalizeArtworkTitle(it.title)
                 val productTitle = normalizeArtworkTitle(product.title)
                 val titleMatches = eventTitle == productTitle ||
@@ -920,40 +878,22 @@ fun JojoTvApp() {
                 val productDate = product.eventDate.take(10)
                 titleMatches && (productDate.isBlank() || eventDate == productDate)
             }
-        val matchingSchedule = scheduleCoverEventsByCompany[product.company.lowercase(Locale.ROOT)]
-            .orEmpty().firstOrNull { scheduleMatchesProduct(it, product) }
+        val matchingSchedule = liveScheduleEvents.firstOrNull { scheduleMatchesProduct(it, product) }
         val scheduleCover = matchingSchedule?.posterUrl.orEmpty()
         val specialCover = if (product.company.equals("AEW", true) &&
             normalizeArtworkTitle(product.title).contains("worldsend")) AEW_WORLDS_END_ARTWORK else ""
         val cover = specialCover
             .ifBlank { scheduleCover }
             .ifBlank { matchingEvent?.thumbnail.orEmpty() }
-            .ifBlank { companyKnownEvents.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty() }
+            .ifBlank { knownEvents.firstOrNull { it.company.equals(product.company, true) && it.thumbnail.isNotBlank() }?.thumbnail.orEmpty() }
             .ifBlank { companyFallbackArtwork(product.company) }
         return if (cover.isBlank()) product else product.copy(posterUrl = cover)
     }
 
 
-    val coveredPpvProducts = remember(
-        ppvProducts.toList(),
-        productCoverEventsById,
-        productCoverEventsByCompany,
-        scheduleCoverEventsByCompany,
-    ) {
-        ppvProducts.map(::productWithCover)
-    }
-    val coveredOwnedProducts = remember(
-        ownedProducts.toList(),
-        productCoverEventsById,
-        productCoverEventsByCompany,
-        scheduleCoverEventsByCompany,
-    ) {
-        ownedProducts.map(::productWithCover)
-    }
-
     // Ofertas e compras continuam separadas da agenda pública; um show não precisa estar à venda para aparecer.
     val liveEntries: List<LiveEntry> = (
-        coveredOwnedProducts.map { it to true } + coveredPpvProducts.map { it to false }
+        ownedProducts.map { productWithCover(it) to true } + ppvProducts.map { productWithCover(it) to false }
         )
         .groupBy { (product, _) -> product.eventId.ifBlank { product.id } }
         .map { (_, group) -> group.firstOrNull { it.second } ?: group.first() }
@@ -1981,24 +1921,14 @@ fun JojoTvApp() {
                     onBrowse = { destination = Destination.HOME },
                     onContinue = { destination = Destination.HOME },
                 )
-                Destination.HOME -> {
-                    val homeEventCards = remember(
-                        libraryEvents.size,
-                        catalogRevision,
-                        individualMatchesByEventId,
-                        legendaryMatchesByEventId,
-                        ppvCardCandidates,
-                    ) {
-                        libraryEvents.map(::eventWithPpvCard)
-                    }
-                    HomeScreen(
-                    events = homeEventCards,
+                Destination.HOME -> HomeScreen(
+                    events = libraryEvents.map(::eventWithPpvCard),
                     continueWatchingEvent = continueWatchingEvent,
                     continueWatchingPosition = continueWatchingPosition,
                     onContinueWatching = { event -> playEvent(event) },
-                    products = coveredPpvProducts,
+                    products = ppvProducts.map(::productWithCover),
                     favoriteCompanies = favoriteCompanies,
-                    ownedProducts = coveredOwnedProducts,
+                    ownedProducts = ownedProducts.map(::productWithCover),
                     error = contentError,
                     onOpenEvent = { selectedEvent = it },
                     onPlay = { requestEventSources(it) },
@@ -2015,8 +1945,7 @@ fun JojoTvApp() {
                         selectedBrand = "TODAS"
                         destination = Destination.LIBRARY
                     },
-                    )
-                }
+                )
                 Destination.NEWS -> NewsScreen(
                     events = libraryEvents.toList(),
                     scheduleEvents = liveScheduleEvents,
@@ -2063,8 +1992,8 @@ fun JojoTvApp() {
                     onSurprise = { pool -> surprise(pool) },
                 )
                 Destination.STORE -> StoreScreen(
-                    products = coveredPpvProducts,
-                    ownedProducts = coveredOwnedProducts,
+                    products = ppvProducts.map(::productWithCover),
+                    ownedProducts = ownedProducts.map(::productWithCover),
                     connected = !deviceToken.isNullOrBlank(),
                     onOpen = { selectedProduct = productWithCover(it) },
                     onOpenStoreQr = { showStoreQr = true },
@@ -2104,24 +2033,11 @@ fun JojoTvApp() {
                     onOpenEvent = { event -> selectedCardEvent = eventWithLegendaryCard(event) },
                     onPlayShow = { event -> requestEventSources(event) },
                 )
-                Destination.WATCH -> {
-                    val watchEventCards = remember(
-                        libraryEvents.size,
-                        catalogRevision,
-                        fullCatalog,
-                        companyEvents,
-                        legendaryEvents,
-                        individualMatchesByEventId,
-                        legendaryMatchesByEventId,
-                        ppvCardCandidates,
-                    ) {
-                        (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values)
-                            .distinctBy { "${it.company}|${it.id}" }
-                            .map(::eventWithPpvCard)
-                    }
-                    WatchScreen(
-                    products = coveredOwnedProducts,
-                    events = watchEventCards,
+                Destination.WATCH -> WatchScreen(
+                    products = ownedProducts.map(::productWithCover),
+                    events = (libraryEvents.toList() + fullCatalog + companyEvents + legendaryEvents.values)
+                        .distinctBy { "${it.company}|${it.id}" }
+                        .map(::eventWithPpvCard),
                     legendaryMatches = legendaryMatches,
                     legendaryEvents = legendaryEvents,
                     individualMatches = individualMatches,
@@ -2138,8 +2054,7 @@ fun JojoTvApp() {
                     },
                     onOpen = ::playOwnedProduct,
                     onPair = { destination = Destination.PAIR; if (pairing == null) startPairing() },
-                    )
-                }
+                )
                 Destination.MESSAGES -> MessagesScreen(
                     messages = inboxMessages,
                     unreadCount = inboxUnreadCount,
