@@ -2189,7 +2189,7 @@ fun PlayerScreen(
                         // PPV recebe uma reserva um pouco maior contra oscilações de rede,
                         // mas continua limitado pela classe de memória da TV Box.
                         .setBufferDurationsMs(
-                            if (isProtectedPpvPlayback) 25_000 else 25_000,
+                            25_000,
                             60_000,
                             if (isProtectedPpvPlayback) 3_000 else 5_000,
                             if (isProtectedPpvPlayback) 8_000 else 12_000,
@@ -2256,11 +2256,10 @@ fun PlayerScreen(
                         if (effectivePlaybackType == "hls" || effectivePlaybackType == "dash") {
                             itemBuilder.setLiveConfiguration(
                                 MediaItem.LiveConfiguration.Builder()
-                                    // Mantém a transmissão perto do ao-vivo. O perfil antigo
-                                    // deixava o PPV deliberadamente 20–45s atrás da origem.
-                                    .setTargetOffsetMs(if (isProtectedPpvPlayback) 12_000L else 30_000L)
-                                    .setMinOffsetMs(if (isProtectedPpvPlayback) 6_000L else 20_000L)
-                                    .setMaxOffsetMs(if (isProtectedPpvPlayback) 20_000L else 45_000L)
+                                    // Reduz o atraso do PPV ao vivo sem eliminar a folga para rede instável.
+                                    .setTargetOffsetMs(if (isProtectedPpvPlayback) 20_000L else 30_000L)
+                                    .setMinOffsetMs(if (isProtectedPpvPlayback) 15_000L else 20_000L)
+                                    .setMaxOffsetMs(if (isProtectedPpvPlayback) 35_000L else 45_000L)
                                     .setMinPlaybackSpeed(if (isProtectedPpvPlayback) 0.98f else 0.97f)
                                     .setMaxPlaybackSpeed(1.02f)
                                     .build()
