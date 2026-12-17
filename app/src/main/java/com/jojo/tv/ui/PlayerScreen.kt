@@ -2374,7 +2374,9 @@ fun PlayerScreen(
                         nativePosition = player.currentPosition.coerceAtLeast(0L)
                         nativeDuration = player.duration.takeIf { it > 0L } ?: 0L
                         nativeBuffered = player.bufferedPosition.coerceAtLeast(0L)
-                        delay(1000L)
+                        // Atualiza a barra a cada 2s; um polling por segundo não melhora
+                        // o controle remoto e força recomposição constante em TV Box modesta.
+                        delay(2000L)
                     }
                 }
                 LaunchedEffect(player, grant.eventId) {
